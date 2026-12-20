@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">FRIDAY AI</string>
+    <string name="wake_word_channel_name">Hey Friday Wake Word</string>
+    <string name="wake_word_channel_desc">Shows when FRIDAY AI is actively listening locally for the Hey Friday wake word.</string>
+    <string name="wake_word_notif_title">FRIDAY AI is listening</string>
+    <string name="wake_word_notif_text">Local wake-word detection active ("Hey Friday"). Audio is not streamed to the cloud.</string>
+    <string name="wake_word_action_stop">Stop</string>
+    <string name="wake_word_boot_title">Resume Hey Friday?</string>
+    <string name="wake_word_boot_text">Android requires a tap to restart microphone wake-word listening after reboot.</string>
+    <string name="cd_friday_orb">FRIDAY AI interactive voice orb</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_send">Send message</string>
+    <string name="cd_mic">Voice input</string>
+    <string name="cd_stop_speaking">Stop speaking</string>
+</resources>

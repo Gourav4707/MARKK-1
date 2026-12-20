@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="friday_bg_void">#FFF3F6FA</color>
+    <color name="friday_cyan">#FF007AEB</color>
+    <color name="friday_ice_blue">#FF026AA2</color>
+    <color name="friday_surface">#FFFFFFFF</color>
+</resources>

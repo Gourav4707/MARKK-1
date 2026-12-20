@@ -1,0 +1,6 @@
+{
+  "name": "FRIDAY AI",
+  "description": "Futuristic Android personal AI assistant with voice, Hey Friday wake-word service, hybrid Gemini AI, strict app permissions, locked-mode policy, memory, and vision intelligence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
