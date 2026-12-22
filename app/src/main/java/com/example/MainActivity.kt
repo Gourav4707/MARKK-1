@@ -52,14 +52,22 @@ class MainActivity : ComponentActivity() {
         handleWakeIntent(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            val settings = viewModel.settings.value
+            val status = WakeWordForegroundService.status.value
+            if (settings.wakeWordEnabled && (status == com.example.voice.WakeWordServiceStatus.STOPPED || status == com.example.voice.WakeWordServiceStatus.ERROR)) {
+                WakeWordForegroundService.start(applicationContext)
+            }
+        }
+    }
+
     private fun handleWakeIntent(intent: Intent?) {
         if (intent?.action == WakeWordForegroundService.ACTION_WAKE_TRIGGERED) {
+            val triggerId = intent.getLongExtra(WakeWordForegroundService.EXTRA_TRIGGER_ID, -1L)
             val inlineCmd = intent.getStringExtra(WakeWordForegroundService.EXTRA_INLINE_COMMAND).orEmpty().trim()
-            if (inlineCmd.isNotBlank()) {
-                viewModel.submitCommand(inlineCmd, fromVoice = true)
-            } else {
-                viewModel.startVoiceCapture()
-            }
+            viewModel.handleWakeTrigger(triggerId, inlineCmd)
         }
     }
 }

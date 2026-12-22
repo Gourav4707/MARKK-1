@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
@@ -102,7 +103,8 @@ fun HomeVoiceScreen(
     onOpenMemory: () -> Unit,
     onOpenAccessControl: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenHistory: () -> Unit
+    onOpenHistory: () -> Unit,
+    onOpenAvatarOverlay: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
@@ -196,6 +198,9 @@ fun HomeVoiceScreen(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onOpenAvatarOverlay, modifier = Modifier.testTag("home_hud_mode_btn")) {
+                        Icon(Icons.Default.OpenInFull, contentDescription = "Avatar HUD Mode", tint = ElectricCyan)
+                    }
                     IconButton(onClick = onOpenHistory, modifier = Modifier.testTag("home_history_btn")) {
                         Icon(Icons.Default.History, contentDescription = "Task History", tint = MutedBlueGrey)
                     }

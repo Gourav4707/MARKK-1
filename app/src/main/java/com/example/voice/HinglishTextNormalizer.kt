@@ -9,14 +9,18 @@ import java.util.Locale
  * - English (Latin: en-IN / en-US)
  * - Hinglish (Code-switched Latin & Devanagari: "Theek hai, main call karta hoon")
  *
- * Ensures TTS engines pronounce Hinglish, Hindi, and English with optimal phonemes,
- * removes markdown formatting, expands abbreviations, and routes to the correct vocal synthesizer.
+ * Ensures TTS engines pronounce Hinglish, Hindi, and English with natural human cadence,
+ * removes markdown/emojis, expands symbols/abbreviations, inserts subtle speech pauses,
+ * and routes to the optimal vocal synthesizer.
  */
 object HinglishTextNormalizer {
 
     private val DEVANAGARI_RANGE = '\u0900'..'\u097F'
 
-    // Common Hinglish shorthand expansions for natural TTS output
+    // Strip Unicode emojis / variation selectors that Android TTS reads literally as descriptions
+    private val EMOJI_PATTERN = Regex("[\\uD83C-\\uDBFF\\uDC00-\\uDFFF\\u2600-\\u27BF\\uFE0F\\u200D]+")
+
+    // Common Hinglish & conversational shorthand expansions for natural TTS output
     private val HINGLISH_EXPANSIONS = listOf(
         Regex("(?i)\\bmsg\\b") to "message",
         Regex("(?i)\\botp\\b") to "O.T.P.",
@@ -27,7 +31,14 @@ object HinglishTextNormalizer {
         Regex("(?i)\\bgovt\\b") to "government",
         Regex("(?i)\\bai\\b") to "A.I.",
         Regex("(?i)\\bkm/h\\b") to "kilometer per hour",
-        Regex("(?i)\\binfo\\b") to "information"
+        Regex("(?i)\\binfo\\b") to "information",
+        Regex("(?i)\\bmins\\b") to "minutes",
+        Regex("(?i)\\bmin\\b") to "minute",
+        Regex("(?i)\\bhrs\\b") to "hours",
+        Regex("(?i)\\bhr\\b") to "hour",
+        Regex("(?i)\\be\\.g\\.\\b") to "for example",
+        Regex("(?i)\\betc\\.\\b") to "etcetera",
+        Regex("(?i)\\bw/\\b") to "with"
     )
 
     /**
@@ -58,7 +69,7 @@ object HinglishTextNormalizer {
      * Resolves the optimal TTS Locale based on requested language and detected script:
      * - HINDI -> Always "hi-IN"
      * - ENGLISH -> "en-IN" (Indian English phonetic base)
-     * - HINGLISH -> Dynamically selects "hi-IN" if text is Devanagari script,
+     * - HINGLISH -> Dynamically selects "hi-IN" if text contains substantial Devanagari script,
      *               or "en-IN" if text is Latin-script Hinglish (e.g. "Kaise ho? Main theek hoon").
      */
     fun resolveOptimalTtsLocale(text: String, requestedLanguage: VoiceLanguage): Locale {
@@ -69,7 +80,6 @@ object HinglishTextNormalizer {
                 if (containsDevanagari(text) && getDevanagariRatio(text) > 0.25f) {
                     Locale.forLanguageTag("hi-IN")
                 } else {
-                    // en-IN accurately renders Latin-script Hinglish phonemes without robotic distortion
                     Locale.forLanguageTag("en-IN")
                 }
             }
@@ -78,10 +88,11 @@ object HinglishTextNormalizer {
 
     /**
      * Sanitizes raw AI text for natural spoken audio output:
-     * - Strips markdown symbols (*, _, #, `, ~, >)
+     * - Strips markdown symbols (*, _, #, `, ~, >) and emojis
      * - Removes code blocks, URLs, and noisy technical formatting
-     * - Expands Hinglish acronyms
-     * - Collapses redundant whitespace
+     * - Converts symbols (₹, $, %, °C/°F, &, em-dashes) into natural spoken phrasing
+     * - Expands Hinglish & English abbreviations
+     * - Collapses redundant whitespace while preserving natural breathing pauses
      */
     fun prepareTtsSpokenText(text: String): String {
         if (text.isBlank()) return ""
@@ -97,19 +108,36 @@ object HinglishTextNormalizer {
         // Remove URLs
         cleaned = cleaned.replace(Regex("https?://\\S+"), "web link")
 
-        // Remove markdown headers, bold, italics, strikethrough, blockquotes
+        // Strip emojis that TTS pronounces awkwardly
+        cleaned = cleaned.replace(EMOJI_PATTERN, " ")
+
+        // Replace markdown headers, bold, italics, strikethrough, blockquotes
         cleaned = cleaned.replace(Regex("[#*_~>]+"), " ")
 
-        // Remove bullet markers at line start
+        // Turn bullet markers at line start into natural pause boundaries
         cleaned = cleaned.replace(Regex("(?m)^\\s*[-*•]\\s+"), "")
 
         // Remove citation brackets like [1], [FRY-01]
         cleaned = cleaned.replace(Regex("\\[[A-Za-z0-9_-]+\\]"), "")
 
-        // Apply Hinglish expansions
+        // Naturalize symbols & units for speech
+        cleaned = cleaned.replace(Regex("₹\\s*(\\d[\\d,.]*)"), "$1 rupees")
+        cleaned = cleaned.replace(Regex("\\$\\s*(\\d[\\d,.]*)"), "$1 dollars")
+        cleaned = cleaned.replace(Regex("(\\d+(?:\\.\\d+)?)\\s*%"), "$1 percent")
+        cleaned = cleaned.replace(Regex("(\\d+(?:\\.\\d+)?)\\s*°\\s*[Cc]\\b"), "$1 degrees Celsius")
+        cleaned = cleaned.replace(Regex("(\\d+(?:\\.\\d+)?)\\s*°\\s*[Ff]\\b"), "$1 degrees Fahrenheit")
+        cleaned = cleaned.replace(Regex("(?<=\\s)&(?=\\s)"), "and")
+
+        // Convert em-dashes and spaced en-dashes to natural spoken comma pauses
+        cleaned = cleaned.replace(Regex("\\s*[—–]\\s*"), ", ")
+
+        // Apply Hinglish & conversational expansions
         for ((pattern, replacement) in HINGLISH_EXPANSIONS) {
             cleaned = cleaned.replace(pattern, replacement)
         }
+
+        // Convert newlines to gentle pause punctuation if line didn't end with punctuation
+        cleaned = cleaned.replace(Regex("(?<![.!?।,])\\s*\\n+"), ". ")
 
         // Collapse multiple spaces/newlines
         cleaned = cleaned.replace(Regex("\\s+"), " ").trim()

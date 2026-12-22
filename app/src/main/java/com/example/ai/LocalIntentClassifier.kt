@@ -14,7 +14,8 @@ object LocalIntentClassifier {
     private val timerRegex = Regex("(\\d+)\\s*(min|minute|minutes|मिनट|sec|second|seconds|सेकंड|hour|hr|hours|घंटा|घंटे)")
     private val alarmRegex = Regex("(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|बजे)?")
     private val percentRegex = Regex("(\\d{1,3})\\s*%?")
-    private val rememberRegex = Regex("(?:remember that|yaad rakhna|याद रखना|save memory|remember)\\s+(.+)", RegexOption.IGNORE_CASE)
+    private val rememberRegex = Regex("(?:remember that|remember|yaad rakhna|याद रखना|save memory|note that)\\s+(.+)", RegexOption.IGNORE_CASE)
+    private val reminderTaskRegex = Regex("(?:remind me to|remind me about|mujhe yaad dilana|yaad dila dena|add task|add reminder|मुझे याद दिलाना)\\s+(.+)", RegexOption.IGNORE_CASE)
 
     fun classify(
         rawInput: String,
@@ -35,7 +36,34 @@ object LocalIntentClassifier {
             )
         }
 
-        // 2. Unauthorized messaging / calls detection (demonstrates default-deny)
+        // 2. Memory save command
+        rememberRegex.find(text)?.let { match ->
+            val fact = match.groupValues[1].trim()
+            if (fact.isNotBlank()) {
+                return LocalIntentMatch(
+                    packageName = null,
+                    actionId = "save_memory",
+                    memoryKey = "Saved Note",
+                    memoryValue = fact,
+                    directReply = "Got it, I'll remember that: $fact."
+                )
+            }
+        }
+
+        // 2b. Conversational Reminder / To-do capture
+        reminderTaskRegex.find(text)?.let { match ->
+            val taskText = match.groupValues[1].trim()
+            if (taskText.isNotBlank()) {
+                return LocalIntentMatch(
+                    packageName = null,
+                    actionId = "save_reminder",
+                    noteOrReminderText = taskText,
+                    directReply = "Done, I've added \"$taskText\" to your reminders so you won't miss it."
+                )
+            }
+        }
+
+        // 3. Unauthorized messaging / calls detection (demonstrates default-deny)
         val hasSendVerb = listOf("send message", "message ", "sms ", "call ", "phone karo", "मैसेज भेजो", "कॉल करो").any { it in lower }
         val whatsappAuthorized = authorizedApps.any { it.enabled && it.packageName == "com.whatsapp" }
         if (hasSendVerb || ("whatsapp" in lower && !whatsappAuthorized)) {
@@ -46,24 +74,10 @@ object LocalIntentClassifier {
             )
         }
 
-        // 3. Memory save command
-        rememberRegex.find(text)?.let { match ->
-            val fact = match.groupValues[1].trim()
-            if (fact.isNotBlank()) {
-                return LocalIntentMatch(
-                    packageName = null,
-                    actionId = "save_memory",
-                    memoryKey = "Saved Note",
-                    memoryValue = fact,
-                    directReply = "Got it. Main yaad rakhungi: $fact"
-                )
-            }
-        }
-
-        // 4. Flashlight / Torch (EN / HI / Hinglish + STT phonetic variants)
-        if (listOf("flashlight", "flaslight", "flash light", "torch", "torchlight", "torc", "टॉर्च", "फ्लैशलाइट", "light jala", "light band").any { it in lower }) {
+        // 4. Flashlight / Torch (EN / HI / Hinglish + natural darkness cues)
+        if (listOf("flashlight", "flaslight", "flash light", "torch", "torchlight", "torc", "टॉर्च", "फ्लैशलाइट", "light jala", "light band", "too dark", "andhera", "अंधेरा").any { it in lower }) {
             val isOff = listOf("off", "band", "close", "stop", "बंद", "ऑफ").any { it in lower }
-            val isOn = listOf("on", "jala", "chalu", "start", "turn on", "जलाओ", "चालू", "ऑन").any { it in lower }
+            val isOn = listOf("on", "jala", "chalu", "start", "turn on", "dark", "andhera", "जलाओ", "चालू", "ऑन").any { it in lower }
             return LocalIntentMatch(
                 packageName = FridayActionCatalog.PKG_SYSTEM,
                 actionId = when {
@@ -308,12 +322,19 @@ object LocalIntentClassifier {
             }
         }
 
-        // 18. Quick greetings / local-only polite replies
-        if (lower in setOf("hi", "hello", "hey", "hey friday", "namaste", "नमस्ते", "hello friday")) {
+        // 20. Quick greetings / warm human-like local-only replies
+        if (lower in setOf("hi", "hello", "hey", "hey friday", "namaste", "नमस्ते", "hello friday", "hi friday", "good morning", "good evening", "good night")) {
+            val reply = when {
+                "morning" in lower -> "Good morning! Hope your day's off to a great start. What's on our radar?"
+                "evening" in lower -> "Hey there, good evening! How was your day?"
+                "night" in lower -> "Good night! Let me know if you want an alarm set or Do Not Disturb turned on."
+                "namaste" in lower || "नमस्ते" in lower -> "Namaste! Main bilkul ready hoon. Batayein, aaj kya help chahiye?"
+                else -> "Hey! I'm right here and listening. What's on your mind?"
+            }
             return LocalIntentMatch(
                 packageName = null,
                 actionId = "local_greeting",
-                directReply = "Online and standing by. How can I help — English, Hindi, ya Hinglish mein boliye."
+                directReply = reply
             )
         }
 

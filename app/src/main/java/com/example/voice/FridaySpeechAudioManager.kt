@@ -170,13 +170,39 @@ class FridaySpeechAudioManager(private val context: Context) {
                     val lang = voice.locale.language
                     (lang == "en" || lang == "hi") && !voice.isNetworkConnectionRequired
                 }
+                ?.sortedWith(
+                    compareByDescending<android.speech.tts.Voice> { it.quality }
+                        .thenByDescending { it.locale.country == "IN" }
+                        .thenBy { it.name }
+                )
                 ?.map { it.name }
-                ?.sorted()
                 .orEmpty()
             _availableVoices.value = voices
         } catch (e: Exception) {
             Log.w(TAG, "Failed to query system TTS voices", e)
         }
+    }
+
+    private fun resolveBestNaturalVoice(optimalLocale: Locale, preferredVoiceName: String): android.speech.tts.Voice? {
+        val allVoices = runCatching { tts?.voices }.getOrNull() ?: return null
+        if (preferredVoiceName.isNotBlank()) {
+            allVoices.firstOrNull { it.name == preferredVoiceName }?.let { return it }
+        }
+        return allVoices
+            .filter { voice ->
+                voice.locale.language == optimalLocale.language && !voice.isNetworkConnectionRequired
+            }
+            .maxWithOrNull(
+                compareBy<android.speech.tts.Voice> { it.locale.country == optimalLocale.country }
+                    .thenBy { it.quality }
+                    .thenBy { !it.name.contains("legacy", ignoreCase = true) }
+                    .thenBy {
+                        // Google TTS female-timbre natural voices often contain "hie", "end", "enc", "sfg", "tpf", "female"
+                        val n = it.name.lowercase()
+                        n.contains("end") || n.contains("enc") || n.contains("hie") || n.contains("hia") ||
+                            n.contains("sfg") || n.contains("tpf") || n.contains("female")
+                    }
+            )
     }
 
     private fun setupUtteranceListener() {
@@ -738,13 +764,16 @@ class FridaySpeechAudioManager(private val context: Context) {
                 Log.w(TAG, "Failed setting TTS locale $optimalLocale", e)
             }
 
-            tts?.setSpeechRate(speechRate.coerceIn(0.6f, 1.8f))
-            tts?.setPitch(pitch.coerceIn(0.6f, 1.5f))
+            // Natural prosody modulation: slight lift on questions, slightly gentler rate on longer thoughts
+            val isQuestion = cleanedText.endsWith("?")
+            val isLongThought = cleanedText.length > 140
+            val prosodyRate = (speechRate * if (isLongThought) 0.97f else 1.0f).coerceIn(0.6f, 1.8f)
+            val prosodyPitch = (pitch + if (isQuestion) 0.03f else 0f).coerceIn(0.6f, 1.5f)
+            tts?.setSpeechRate(prosodyRate)
+            tts?.setPitch(prosodyPitch)
 
-            if (preferredVoiceName.isNotBlank()) {
-                tts?.voices?.firstOrNull { it.name == preferredVoiceName }?.let { voice ->
-                    tts?.voice = voice
-                }
+            resolveBestNaturalVoice(optimalLocale, preferredVoiceName)?.let { naturalVoice ->
+                runCatching { tts?.voice = naturalVoice }
             }
 
             _isSpeaking.value = true

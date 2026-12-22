@@ -12,6 +12,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.AiModelOption
 import com.example.domain.model.AppThemeMode
 import com.example.domain.model.FridayAutomationCatalog
+import com.example.domain.model.IntelligenceDepth
+import com.example.domain.model.SpeakingPersona
 import com.example.domain.model.VoiceLanguage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -20,15 +22,18 @@ private val Context.fridayDataStore by preferencesDataStore(name = "friday_setti
 
 data class FridaySettings(
     val onboardingCompleted: Boolean = false,
-    val wakeWordEnabled: Boolean = false,
+    val wakeWordEnabled: Boolean = true,
     val wakeWordPhrase: String = "Hey Friday",
     val voiceLanguage: VoiceLanguage = VoiceLanguage.HINGLISH,
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
     val autoListenFollowUp: Boolean = true,
-    val ttsSpeechRate: Float = 1.15f,
-    val ttsPitch: Float = 1.0f,
+    val ttsSpeechRate: Float = 1.02f,
+    val ttsPitch: Float = 1.03f,
     val selectedVoiceName: String = "",
-    val selectedModel: AiModelOption = AiModelOption.FAST_CLOUD,
+    val selectedModel: AiModelOption = AiModelOption.HYBRID_AUTO,
+    val speakingPersona: SpeakingPersona = SpeakingPersona.WARM_COMPANION,
+    val intelligenceDepth: IntelligenceDepth = IntelligenceDepth.BALANCED,
+    val autoLearnMemories: Boolean = true,
     val preferLocalForSimple: Boolean = true,
     val lockedSafeModeEnabled: Boolean = true,
     val requireConfirmForMedium: Boolean = false,
@@ -52,6 +57,9 @@ class FridayPreferences(private val context: Context) {
         val TTS_PITCH = floatPreferencesKey("tts_pitch")
         val SELECTED_VOICE_NAME = stringPreferencesKey("selected_voice_name")
         val SELECTED_MODEL = stringPreferencesKey("selected_model")
+        val SPEAKING_PERSONA = stringPreferencesKey("speaking_persona")
+        val INTELLIGENCE_DEPTH = stringPreferencesKey("intelligence_depth")
+        val AUTO_LEARN_MEMORIES = booleanPreferencesKey("auto_learn_memories")
         val PREFER_LOCAL_SIMPLE = booleanPreferencesKey("prefer_local_simple")
         val LOCKED_SAFE_MODE = booleanPreferencesKey("locked_safe_mode")
         val CONFIRM_MEDIUM = booleanPreferencesKey("confirm_medium")
@@ -65,19 +73,24 @@ class FridayPreferences(private val context: Context) {
 
     val settings: Flow<FridaySettings> = context.fridayDataStore.data.map { prefs ->
         val langName = prefs[Keys.VOICE_LANGUAGE] ?: VoiceLanguage.HINGLISH.name
-        val modelName = prefs[Keys.SELECTED_MODEL] ?: AiModelOption.FAST_CLOUD.name
+        val modelName = prefs[Keys.SELECTED_MODEL] ?: AiModelOption.HYBRID_AUTO.name
         val themeName = prefs[Keys.THEME_MODE] ?: AppThemeMode.LIGHT.name
+        val personaName = prefs[Keys.SPEAKING_PERSONA] ?: SpeakingPersona.WARM_COMPANION.name
+        val depthName = prefs[Keys.INTELLIGENCE_DEPTH] ?: IntelligenceDepth.BALANCED.name
         FridaySettings(
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
-            wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: false,
+            wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: true,
             wakeWordPhrase = prefs[Keys.WAKE_WORD_PHRASE] ?: "Hey Friday",
             voiceLanguage = runCatching { VoiceLanguage.valueOf(langName) }.getOrDefault(VoiceLanguage.HINGLISH),
             themeMode = runCatching { AppThemeMode.valueOf(themeName) }.getOrDefault(AppThemeMode.LIGHT),
             autoListenFollowUp = prefs[Keys.AUTO_LISTEN_FOLLOW_UP] ?: true,
-            ttsSpeechRate = prefs[Keys.TTS_SPEECH_RATE] ?: 1.15f,
-            ttsPitch = prefs[Keys.TTS_PITCH] ?: 1.0f,
+            ttsSpeechRate = prefs[Keys.TTS_SPEECH_RATE] ?: 1.02f,
+            ttsPitch = prefs[Keys.TTS_PITCH] ?: 1.03f,
             selectedVoiceName = prefs[Keys.SELECTED_VOICE_NAME] ?: "",
-            selectedModel = runCatching { AiModelOption.valueOf(modelName) }.getOrDefault(AiModelOption.FAST_CLOUD),
+            selectedModel = runCatching { AiModelOption.valueOf(modelName) }.getOrDefault(AiModelOption.HYBRID_AUTO),
+            speakingPersona = runCatching { SpeakingPersona.valueOf(personaName) }.getOrDefault(SpeakingPersona.WARM_COMPANION),
+            intelligenceDepth = runCatching { IntelligenceDepth.valueOf(depthName) }.getOrDefault(IntelligenceDepth.BALANCED),
+            autoLearnMemories = prefs[Keys.AUTO_LEARN_MEMORIES] ?: true,
             preferLocalForSimple = prefs[Keys.PREFER_LOCAL_SIMPLE] ?: true,
             lockedSafeModeEnabled = prefs[Keys.LOCKED_SAFE_MODE] ?: true,
             requireConfirmForMedium = prefs[Keys.CONFIRM_MEDIUM] ?: false,
@@ -116,6 +129,15 @@ class FridayPreferences(private val context: Context) {
 
     suspend fun setSelectedModel(model: AiModelOption) =
         context.fridayDataStore.edit { it[Keys.SELECTED_MODEL] = model.name }
+
+    suspend fun setSpeakingPersona(persona: SpeakingPersona) =
+        context.fridayDataStore.edit { it[Keys.SPEAKING_PERSONA] = persona.name }
+
+    suspend fun setIntelligenceDepth(depth: IntelligenceDepth) =
+        context.fridayDataStore.edit { it[Keys.INTELLIGENCE_DEPTH] = depth.name }
+
+    suspend fun setAutoLearnMemories(enabled: Boolean) =
+        context.fridayDataStore.edit { it[Keys.AUTO_LEARN_MEMORIES] = enabled }
 
     suspend fun setPreferLocalForSimple(prefer: Boolean) =
         context.fridayDataStore.edit { it[Keys.PREFER_LOCAL_SIMPLE] = prefer }

@@ -41,6 +41,39 @@ enum class AiModelOption(val modelId: String, val label: String, val subtitle: S
     LOCAL_ONLY("local-rule-engine", "Local Offline Only", "On-device command classification & privacy mode (no cloud calls)", true)
 }
 
+enum class SpeakingPersona(val label: String, val shortTag: String, val subtitle: String, val promptDirective: String) {
+    WARM_COMPANION(
+        label = "Warm Companion",
+        shortTag = "WARM",
+        subtitle = "Friendly, natural & empathetic like talking to a close human confidant",
+        promptDirective = "Speak like a warm, caring, attentive human friend — gentle warmth, natural contractions, genuine empathy, and effortless conversational rhythm."
+    ),
+    STARK_WIT(
+        label = "Stark Wit",
+        shortTag = "WITTY",
+        subtitle = "Sharp, clever, confident & subtly playful with iconic Stark composure",
+        promptDirective = "Speak with poised, sharp confidence and subtle, charming wit — quick on your feet, articulate, playfully observant, never cold or robotic."
+    ),
+    CALM_MENTOR(
+        label = "Calm Mentor",
+        shortTag = "CALM",
+        subtitle = "Grounded, reassuring & thoughtful for focused work or deep talks",
+        promptDirective = "Speak like a composed, thoughtful mentor — soothing cadence, clear perspective, grounded reassurance, and zero rush."
+    ),
+    DESI_DOST(
+        label = "Desi Dost",
+        shortTag = "DOST",
+        subtitle = "Relatable everyday Indian conversational energy with warm Hinglish flow",
+        promptDirective = "Speak like an ultra-relatable, sharp Indian friend — natural everyday expressions ('Haan bilkul', 'Arre wait', 'Chalo dekhte hain', 'Honestly'), upbeat warmth, and effortless Hinglish-English flow."
+    )
+}
+
+enum class IntelligenceDepth(val label: String, val shortTag: String, val subtitle: String) {
+    INSTANT("Instant Voice", "FAST", "Ultra-low-latency voice cadence for quick hands-free turns"),
+    BALANCED("Adaptive Genius", "SMART", "Flagship Gemini 4 Hydrogen reasoning with fast sentence streaming"),
+    DEEP_REASONER("Deep Strategist", "DEEP", "Extended reasoning depth with proactive insights and thoughtful synthesis")
+}
+
 enum class MemoryCategory(val label: String) {
     PREFERENCES("Preferences"),
     FACTS("Important Facts"),

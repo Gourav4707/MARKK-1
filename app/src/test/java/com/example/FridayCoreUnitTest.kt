@@ -329,4 +329,24 @@ class FridayCoreUnitTest {
         )
         assertTrue(needsUnlock is ActionEvaluationResult.RequiresUnlock)
     }
+
+    @Test
+    fun conversationalIntentsAndPersonasBehaveNaturally() {
+        val reminder = LocalIntentClassifier.classify("remind me to call mom at 7")
+        assertNotNull(reminder)
+        assertEquals("save_reminder", reminder?.actionId)
+        assertEquals("call mom at 7", reminder?.noteOrReminderText)
+
+        val darkCue = LocalIntentClassifier.classify("yaar bahut andhera hai")
+        assertNotNull(darkCue)
+        assertEquals(FridayActionCatalog.ACT_FLASHLIGHT_ON, darkCue?.actionId)
+
+        val morning = LocalIntentClassifier.classify("Good Morning")
+        assertNotNull(morning)
+        assertEquals("local_greeting", morning?.actionId)
+        assertTrue(morning?.directReply?.contains("morning", ignoreCase = true) == true)
+
+        assertTrue(com.example.domain.model.SpeakingPersona.entries.size >= 4)
+        assertTrue(com.example.domain.model.IntelligenceDepth.entries.size >= 3)
+    }
 }

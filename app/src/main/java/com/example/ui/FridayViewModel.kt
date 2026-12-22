@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.FridayApplication
+import com.example.ai.LiveContextSnapshot
 import com.example.ai.LocalIntentClassifier
 import com.example.data.db.ActionPermissionEntity
 import com.example.data.db.AppPermissionEntity
@@ -26,9 +27,11 @@ import com.example.domain.model.ControlMatrixPreset
 import com.example.domain.model.FridayActionCatalog
 import com.example.domain.model.FridayAutomationCatalog
 import com.example.domain.model.InstalledAppInfo
+import com.example.domain.model.IntelligenceDepth
 import com.example.domain.model.MemoryCategory
 import com.example.domain.model.PendingActionRequest
 import com.example.domain.model.RiskLevel
+import com.example.domain.model.SpeakingPersona
 import com.example.domain.model.VoiceLanguage
 import com.example.security.PermissionEvaluator
 import com.example.voice.AudioDiagnostics
@@ -156,6 +159,54 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     private val _micTestResult = MutableStateFlow<String?>(null)
     val micTestResult: StateFlow<String?> = _micTestResult.asStateFlow()
 
+    private val _isAvatarHudOverlayVisible = MutableStateFlow(false)
+    val isAvatarHudOverlayVisible: StateFlow<Boolean> = _isAvatarHudOverlayVisible.asStateFlow()
+
+    @Volatile
+    private var lastHandledWakeTriggerId: Long = -1L
+
+    fun showAvatarHudOverlay(visible: Boolean) {
+        _isAvatarHudOverlayVisible.value = visible
+    }
+
+    fun dismissAvatarHudOverlay() {
+        _isAvatarHudOverlayVisible.value = false
+        stopVoiceOrSpeech()
+    }
+
+    fun resumeWakeWordIfEnabled() {
+        if (!settings.value.wakeWordEnabled || awaitingFollowUp || voiceEngine.isListening.value || voiceEngine.isSpeaking.value) {
+            return
+        }
+        val status = WakeWordForegroundService.status.value
+        if ((status == WakeWordServiceStatus.STOPPED || status == WakeWordServiceStatus.ERROR) &&
+            androidx.core.content.ContextCompat.checkSelfPermission(app, android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            WakeWordForegroundService.start(app)
+        } else {
+            WakeWordForegroundService.resumeAfterAssistant(app)
+        }
+    }
+
+    fun handleWakeTrigger(triggerId: Long, inlineCommand: String) {
+        if (triggerId > 0L && triggerId == lastHandledWakeTriggerId) {
+            return
+        }
+        if (triggerId > 0L) {
+            lastHandledWakeTriggerId = triggerId
+        }
+        _isAvatarHudOverlayVisible.value = true
+        val cmd = inlineCommand.trim()
+        if (cmd.isNotBlank()) {
+            _statusSubtitle.value = "Heard: \"$cmd\""
+            submitCommand(cmd, fromVoice = true)
+        } else {
+            _statusSubtitle.value = "Friday detected — listening…"
+            startVoiceCapture()
+        }
+    }
+
     @Volatile
     private var lastTurnFromVoice: Boolean = false
 
@@ -181,9 +232,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                     if (_orbState.value == AssistantOrbState.SPEAKING) {
                         _orbState.value = if (aiEngine.isNetworkAvailable()) AssistantOrbState.IDLE else AssistantOrbState.OFFLINE
                     }
-                    if (settings.value.wakeWordEnabled && !awaitingFollowUp && !voiceEngine.isListening.value) {
-                        WakeWordForegroundService.resumeAfterAssistant(app)
-                    }
+                    resumeWakeWordIfEnabled()
                 }
             }
         }
@@ -200,13 +249,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             WakeWordForegroundService.wakeDetectedEvents.collect { trigger ->
-                if (trigger.inlineCommand.isNotBlank()) {
-                    _statusSubtitle.value = "Heard: \"${trigger.inlineCommand}\""
-                    submitCommand(trigger.inlineCommand, fromVoice = true)
-                } else {
-                    _statusSubtitle.value = "Hey Friday detected — listening…"
-                    startVoiceCapture()
-                }
+                handleWakeTrigger(trigger.id, trigger.inlineCommand)
             }
         }
     }
@@ -281,15 +324,16 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         awaitingFollowUp = false
         userStoppedManually = false
 
-        val wakeWasActive = WakeWordForegroundService.status.value == WakeWordServiceStatus.LISTENING
+        val wakeWasActive = WakeWordForegroundService.status.value == WakeWordServiceStatus.LISTENING ||
+            WakeWordForegroundService.status.value == WakeWordServiceStatus.TRIGGERED
         if (wakeWasActive) {
             WakeWordForegroundService.pauseForAssistant(app)
         }
 
         voiceStartJob = viewModelScope.launch {
-            // Give Android's SpeechRecognizer binder a brief moment to release the wake-word mic cleanly
+            // Allow Android RecognitionService binder & audio focus to release wake mic cleanly
             if (wakeWasActive) {
-                delay(120L)
+                delay(280L)
             }
             if (userStoppedManually) return@launch
             voiceEngine.startListening(
@@ -304,10 +348,8 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                         lastTurnFromVoice = false
                         awaitingFollowUp = false
                         _orbState.value = if (aiEngine.isNetworkAvailable()) AssistantOrbState.IDLE else AssistantOrbState.OFFLINE
-                        _statusSubtitle.value = "Standing by — tap or say Hey Friday."
-                        if (settings.value.wakeWordEnabled) {
-                            WakeWordForegroundService.resumeAfterAssistant(app)
-                        }
+                        _statusSubtitle.value = "Standing by — tap or say Friday."
+                        resumeWakeWordIfEnabled()
                         return@startListening
                     }
                     consecutiveListenFailures++
@@ -321,6 +363,8 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                     if (!isFollowUp && (hardFailure || consecutiveListenFailures >= 2)) {
                         consecutiveListenFailures = 0
                         _voiceFallbackEvents.tryEmit(settings.value.voiceLanguage)
+                    } else {
+                        resumeWakeWordIfEnabled()
                     }
                     lastTurnFromVoice = false
                     awaitingFollowUp = false
@@ -342,6 +386,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         voiceEngine.stopSpeaking(invokeCallback = false)
         _orbState.value = if (aiEngine.isNetworkAvailable()) AssistantOrbState.IDLE else AssistantOrbState.OFFLINE
         _statusSubtitle.value = "Standby."
+        resumeWakeWordIfEnabled()
     }
 
     fun speakText(text: String, onDone: (() -> Unit)? = null) {
@@ -360,6 +405,8 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val s = settings.value
             val locked = currentDeviceLocked()
+            // Fetch prior history BEFORE inserting current turn so Gemini never sees duplicated trailing user messages
+            val priorHistory = repository.getRecentMessages(if (fromVoice) 10 else 16)
             repository.addMessage(
                 ChatMessageEntity(
                     role = "user",
@@ -368,7 +415,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 )
             )
             _orbState.value = AssistantOrbState.PROCESSING
-            _statusSubtitle.value = "Analyzing intent…"
+            _statusSubtitle.value = if (fromVoice) "Thinking…" else "Analyzing intent…"
             _streamingDraft.value = ""
 
             // 1. Check Local Intent Classifier first for instant device actions & offline fallback
@@ -386,6 +433,17 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     )
                     val reply = localIntent.directReply ?: "Saved to memory."
+                    finalizeReply(reply, "local-intent-engine", isOffline = true, shouldSpeak = fromVoice || s.autoSpeakReplies)
+                    return@launch
+                }
+                if (localIntent.actionId == "save_reminder" && !localIntent.noteOrReminderText.isNullOrBlank()) {
+                    repository.saveReminderTask(
+                        ReminderTaskEntity(
+                            title = localIntent.noteOrReminderText,
+                            kind = "REMINDER"
+                        )
+                    )
+                    val reply = localIntent.directReply ?: "Added to your reminders."
                     finalizeReply(reply, "local-intent-engine", isOffline = true, shouldSpeak = fromVoice || s.autoSpeakReplies)
                     return@launch
                 }
@@ -412,33 +470,43 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
 
             // 2. Local-only Privacy mode or Offline fallback
             if (s.localOnlyPrivacyMode || s.selectedModel == AiModelOption.LOCAL_ONLY) {
-                val msg = "Local-only privacy mode is active. I can still run Spotify, YouTube, Maps, timers, alarms, and memory commands locally. Turn off Local-Only mode in AI Model Settings for Gemini reasoning."
+                val msg = "I'm in Local-Only privacy mode right now. I can still handle Spotify, YouTube, Maps, timers, alarms, and your reminders locally — just switch back to Hybrid Auto in AI Model Settings if you want full conversation."
                 finalizeReply(msg, "local-offline-mode", isOffline = true, shouldSpeak = fromVoice || s.autoSpeakReplies)
                 return@launch
             }
 
             if (!aiEngine.isNetworkAvailable()) {
-                val msg = "Internet is unavailable right now. Offline commands still work for media controls, timers, alarms, and saved memories."
+                val msg = "Looks like we're offline at the moment. I can still take care of your music, timers, alarms, flashlight, and saved memories locally though."
                 finalizeReply(msg, "offline-fallback", isOffline = true, shouldSpeak = fromVoice || s.autoSpeakReplies)
                 return@launch
             }
 
-            // 3. Cloud Gemini Reasoning via Firebase AI Logic (fast voice routing + streaming sentence TTS)
+            // 3. Cloud Gemini Reasoning via Firebase AI Logic (situational context + streaming sentence TTS)
             val shouldSpeakReply = fromVoice || s.autoSpeakReplies
             var spokenConsumedIndex = 0
             var startedStreamingSpeech = false
             try {
-                val history = repository.getRecentMessages(if (fromVoice) 6 else 12)
                 val approvedMemories = repository.getApprovedContextMemories()
                 val enabledAppNames = currentApps.filter { it.enabled }.map { it.displayName }
+                val battery = actionEngine.readBatteryTelemetry()
+                val snapshot = LiveContextSnapshot(
+                    batteryPercent = battery?.first,
+                    isCharging = battery?.second ?: false,
+                    isDeviceLocked = locked,
+                    openTasks = reminderTasks.value.filter { !it.completed },
+                    recentActions = taskHistory.value.take(4),
+                    persona = s.speakingPersona,
+                    intelligenceDepth = s.intelligenceDepth
+                )
                 val outcome = aiEngine.streamChatReply(
                     prompt = input,
-                    history = history,
+                    history = priorHistory,
                     memories = approvedMemories,
                     language = s.voiceLanguage,
                     modelOption = s.selectedModel,
                     authorizedAppNames = enabledAppNames,
                     fastVoiceMode = fromVoice,
+                    contextSnapshot = snapshot,
                     onChunk = { accumulated ->
                         _streamingDraft.value = accumulated
                         _statusSubtitle.value = if (startedStreamingSpeech) "Speaking…" else "Answering…"
@@ -521,6 +589,27 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                         shouldSpeak = shouldSpeakReply
                     )
                 }
+
+                // 4. Silent background personal memory distillation (never delays voice/UI)
+                if (s.autoLearnMemories && !s.localOnlyPrivacyMode) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val candidate = aiEngine.extractPersonalMemory(
+                            userMessage = input,
+                            assistantReply = outcome.fullText,
+                            existingMemories = approvedMemories
+                        )
+                        if (candidate != null && candidate.shouldSave) {
+                            repository.saveMemory(
+                                MemoryEntity(
+                                    category = candidate.category,
+                                    title = candidate.title,
+                                    content = candidate.content,
+                                    approvedByUser = true
+                                )
+                            )
+                        }
+                    }
+                }
             } catch (e: TimeoutCancellationException) {
                 _streamingDraft.value = ""
                 Log.e(TAG, "Gemini timed out", e)
@@ -528,6 +617,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 repository.addMessage(ChatMessageEntity(role = "model", text = err, isError = true, modelUsed = "timeout"))
                 _orbState.value = AssistantOrbState.ERROR
                 _statusSubtitle.value = err
+                resumeWakeWordIfEnabled()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -537,6 +627,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 repository.addMessage(ChatMessageEntity(role = "model", text = err, isError = true, modelUsed = "error"))
                 _orbState.value = AssistantOrbState.ERROR
                 _statusSubtitle.value = err
+                resumeWakeWordIfEnabled()
             }
         }
     }
@@ -716,7 +807,12 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                         deviceLocked = isDeviceLocked
                     )
                 )
-                finalizeReply(result.message, "android-action-engine", isOffline = true, shouldSpeak = shouldSpeak)
+                finalizeReply(
+                    text = result.spokenReply.ifBlank { result.message },
+                    modelUsed = "android-action-engine",
+                    isOffline = true,
+                    shouldSpeak = shouldSpeak
+                )
                 _toastMessage.value = result.message
             }
             is ActionExecutionResult.NeedsUnlock -> {
@@ -745,7 +841,13 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                         deviceLocked = isDeviceLocked
                     )
                 )
-                finalizeReply(result.reason, "android-action-engine", isOffline = true, shouldSpeak = shouldSpeak, isError = true)
+                finalizeReply(
+                    text = result.spokenReply.ifBlank { result.reason },
+                    modelUsed = "android-action-engine",
+                    isOffline = true,
+                    shouldSpeak = shouldSpeak,
+                    isError = true
+                )
             }
             is ActionExecutionResult.NeedsConfirmation -> {
                 _pendingConfirmation.value = result.request
@@ -806,6 +908,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             )
         } else {
             awaitingFollowUp = false
+            resumeWakeWordIfEnabled()
         }
     }
 
@@ -1063,6 +1166,9 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     fun setTtsPitch(pitch: Float) = viewModelScope.launch { prefs.setTtsPitch(pitch) }
     fun setSelectedVoice(name: String) = viewModelScope.launch { prefs.setSelectedVoiceName(name) }
     fun setSelectedModel(model: AiModelOption) = viewModelScope.launch { prefs.setSelectedModel(model) }
+    fun setSpeakingPersona(persona: SpeakingPersona) = viewModelScope.launch { prefs.setSpeakingPersona(persona) }
+    fun setIntelligenceDepth(depth: IntelligenceDepth) = viewModelScope.launch { prefs.setIntelligenceDepth(depth) }
+    fun setAutoLearnMemories(enabled: Boolean) = viewModelScope.launch { prefs.setAutoLearnMemories(enabled) }
     fun setPreferLocalSimple(prefer: Boolean) = viewModelScope.launch { prefs.setPreferLocalForSimple(prefer) }
     fun setLockedSafeMode(enabled: Boolean) = viewModelScope.launch { prefs.setLockedSafeModeEnabled(enabled) }
     fun setRequireConfirmMedium(req: Boolean) = viewModelScope.launch { prefs.setRequireConfirmForMedium(req) }

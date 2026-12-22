@@ -145,12 +145,17 @@ class AndroidActionEngine(private val context: Context) {
             return if (dispatched) {
                 ActionExecutionResult.Success(
                     message = "Sent '$actionLabel' command to active media session.",
-                    spokenReply = "$actionLabel sent."
+                    spokenReply = when (actionId) {
+                        FridayActionCatalog.ACT_PLAY -> "Sure, resuming your music on Spotify."
+                        FridayActionCatalog.ACT_PAUSE -> "Got it, pausing the music."
+                        FridayActionCatalog.ACT_NEXT -> "Skipping to the next track."
+                        else -> "Going back to the previous track."
+                    }
                 )
             } else {
                 ActionExecutionResult.Failed(
                     reason = "MediaSession audio manager unavailable.",
-                    spokenReply = "No active Spotify playback session responded."
+                    spokenReply = "I couldn't find an active Spotify playback session right now."
                 )
             }
         }
@@ -407,10 +412,11 @@ class AndroidActionEngine(private val context: Context) {
         cm.setTorchMode(rearFlashCameraId, enabled)
         torchEnabled = enabled
         val msg = if (enabled) "Flashlight turned ON." else "Flashlight turned OFF."
-        return ActionExecutionResult.Success(msg, msg)
+        val spoken = if (enabled) "Turning your flashlight on now." else "Flashlight is back off."
+        return ActionExecutionResult.Success(msg, spoken)
     }
 
-    private fun readBatteryStatus(): ActionExecutionResult {
+    fun readBatteryTelemetry(): Pair<Int, Boolean>? {
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
@@ -420,14 +426,25 @@ class AndroidActionEngine(private val context: Context) {
         } else {
             bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 } ?: -1
         }
-        if (pct < 0) {
-            return ActionExecutionResult.Failed("Unable to read battery telemetry.", "Couldn't read battery level right now.")
-        }
+        if (pct < 0) return null
         val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        return pct to charging
+    }
+
+    private fun readBatteryStatus(): ActionExecutionResult {
+        val telemetry = readBatteryTelemetry()
+            ?: return ActionExecutionResult.Failed("Unable to read battery telemetry.", "I couldn't check the battery level right now.")
+        val (pct, charging) = telemetry
         val statusWord = if (charging) "charging" else "on battery"
         val msg = "Battery is at $pct% ($statusWord)."
-        return ActionExecutionResult.Success(msg, "Battery is at $pct percent and currently $statusWord.")
+        val spoken = when {
+            charging && pct >= 95 -> "Your phone's nearly full at $pct percent and still charging."
+            charging -> "You're at $pct percent right now and charging nicely."
+            pct <= 18 -> "Heads up — your battery is getting low at $pct percent. You might want to plug in soon."
+            else -> "You've got $pct percent battery left right now."
+        }
+        return ActionExecutionResult.Success(msg, spoken)
     }
 
     private fun adjustVolume(direction: Int, successLabel: String): ActionExecutionResult {
@@ -438,7 +455,12 @@ class AndroidActionEngine(private val context: Context) {
         val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val pct = ((cur * 100f) / max).roundToInt()
         val msg = "$successLabel Media volume: $pct%."
-        return ActionExecutionResult.Success(msg, msg)
+        val spoken = when (direction) {
+            AudioManager.ADJUST_MUTE -> "Muted media audio for you."
+            AudioManager.ADJUST_UNMUTE -> "Media audio is back on at $pct percent."
+            else -> "Got it, media volume is now at $pct percent."
+        }
+        return ActionExecutionResult.Success(msg, spoken)
     }
 
     private fun setVolumePercent(percent: Int): ActionExecutionResult {

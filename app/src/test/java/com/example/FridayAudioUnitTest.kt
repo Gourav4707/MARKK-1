@@ -202,6 +202,21 @@ class FridayAudioUnitTest {
         assertTrue("Output text should be capped at 1500 chars max", cleaned.length <= 1500)
     }
 
+    @Test
+    fun humanSpokenNormalizationStripsEmojisAndNaturalizesSymbols() {
+        val raw = "Good morning! ☀️ It's 28°C outside — battery is at 85% and coffee was ₹250 & snacks $12 in 15 mins."
+        val cleaned = HinglishTextNormalizer.prepareTtsSpokenText(raw)
+
+        assertFalse("Emojis must be stripped for TTS", cleaned.contains("☀"))
+        assertTrue(cleaned.contains("28 degrees Celsius"))
+        assertTrue(cleaned.contains("85 percent"))
+        assertTrue(cleaned.contains("250 rupees"))
+        assertTrue(cleaned.contains("12 dollars"))
+        assertTrue(cleaned.contains("and"))
+        assertTrue(cleaned.contains("15 minutes"))
+        assertFalse("Em-dash should become comma pause", cleaned.contains("—"))
+    }
+
     // ─────────────────────────────────────────────────────────────
     // 4. Audio Manager Lifecycle & Hardware Modes
     // ─────────────────────────────────────────────────────────────

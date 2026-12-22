@@ -43,6 +43,8 @@ import androidx.core.content.ContextCompat
 import com.example.data.preferences.FridaySettings
 import com.example.domain.model.AiModelOption
 import com.example.domain.model.AppThemeMode
+import com.example.domain.model.IntelligenceDepth
+import com.example.domain.model.SpeakingPersona
 import com.example.domain.model.VoiceLanguage
 import com.example.ui.components.GlassPanel
 import com.example.ui.components.HudBackground
@@ -97,10 +99,10 @@ fun SettingsHubScreen(
                     }
                 }
                 item {
-                    SettingsNavCard("Voice & Wake Word", "Hey Friday FGS · ${wakeWordStatus.label}", Icons.Default.GraphicEq, onOpenVoiceSettings, "nav_voice_settings")
+                    SettingsNavCard("Voice & Wake Word", "${settings.speakingPersona.label} · ${wakeWordStatus.label}", Icons.Default.GraphicEq, onOpenVoiceSettings, "nav_voice_settings")
                 }
                 item {
-                    SettingsNavCard("AI Model Settings", "${settings.selectedModel.label} · ${settings.totalTokensUsed} tokens", Icons.Default.Memory, onOpenModelSettings, "nav_model_settings")
+                    SettingsNavCard("AI Model Settings", "${settings.selectedModel.label} · ${settings.intelligenceDepth.shortTag} · ${settings.totalTokensUsed} tok", Icons.Default.Memory, onOpenModelSettings, "nav_model_settings")
                 }
                 item {
                     SettingsNavCard("FRIDAY Access Control", "App allowlist, action & locked-mode rules", Icons.Default.Security, onOpenAccessControl, "nav_access_control")
@@ -148,6 +150,7 @@ fun VoiceSettingsScreen(
     onSetPitch: (Float) -> Unit,
     onSetAutoSpeak: (Boolean) -> Unit,
     onSetAutoListenFollowUp: (Boolean) -> Unit = {},
+    onSelectPersona: (SpeakingPersona) -> Unit = {},
     onRefreshAudioRouting: () -> Unit = {},
     onRunMicTest: () -> Unit = {},
     onSelectVoice: (String) -> Unit,
@@ -170,8 +173,8 @@ fun VoiceSettingsScreen(
                 item {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
                         ToggleRow(
-                            title = "Hey Friday Background Service",
-                            subtitle = "Runs a visible microphone foreground service with Stop control",
+                            title = "Always-Active Background Wake Word",
+                            subtitle = "Say \"Hey Friday\", \"Friday\", \"Friday sun\", or \"सुनो फ्राइडे\" even when locked or in background to summon HUD Avatar",
                             checked = wakeWordStatus == WakeWordServiceStatus.LISTENING || settings.wakeWordEnabled,
                             onChange = { enable ->
                                 if (!enable) {
@@ -200,7 +203,7 @@ fun VoiceSettingsScreen(
                         Text(wakeWordDiagnostic, style = MaterialTheme.typography.bodyMedium, color = MutedBlueGrey)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Platform note: Audio is never streamed to cloud Gemini during idle wake monitoring. OEM battery killers may pause background recognition when the screen is off.",
+                            "Tip: Keep Battery Optimization set to Unrestricted for FRIDAY so background & lockscreen wake-up stays responsive in recent apps.",
                             style = MaterialTheme.typography.labelSmall,
                             color = AmberWarning
                         )
@@ -236,6 +239,35 @@ fun VoiceSettingsScreen(
                             onChange = onSetAutoListenFollowUp,
                             testTag = "voice_followup_switch"
                         )
+                    }
+                }
+
+                item {
+                    GlassPanel(headerCode = "HUMAN.VOICE // SPEAKING STYLE", modifier = Modifier.fillMaxWidth()) {
+                        Text("CONVERSATIONAL PERSONA", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            settings.speakingPersona.subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MutedBlueGrey
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        SpeakingPersona.entries.forEach { persona ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                RadioButton(
+                                    selected = settings.speakingPersona == persona,
+                                    onClick = { onSelectPersona(persona) },
+                                    modifier = Modifier.testTag("persona_radio_${persona.name}")
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(persona.label, style = MaterialTheme.typography.titleMedium)
+                                    Text(persona.subtitle, style = MaterialTheme.typography.bodyMedium, color = MutedBlueGrey)
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -366,6 +398,8 @@ fun AiModelSettingsScreen(
     isOnline: Boolean,
     onBack: () -> Unit,
     onSelectModel: (AiModelOption) -> Unit,
+    onSelectIntelligenceDepth: (IntelligenceDepth) -> Unit = {},
+    onToggleAutoLearnMemories: (Boolean) -> Unit = {},
     onTogglePreferLocal: (Boolean) -> Unit
 ) {
     HudBackground(modifier = Modifier.fillMaxSize()) {
@@ -396,6 +430,36 @@ fun AiModelSettingsScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text("Cloud AI calls logged: ${settings.totalAiRequests}", style = MaterialTheme.typography.labelSmall, color = MutedBlueGrey)
+                    }
+                }
+                item {
+                    GlassPanel(headerCode = "COGNITIVE.ENGINE // DEPTH", modifier = Modifier.fillMaxWidth()) {
+                        Text("THINKING DEPTH", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            settings.intelligenceDepth.subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MutedBlueGrey
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            IntelligenceDepth.entries.forEach { depth ->
+                                FilterChip(
+                                    selected = settings.intelligenceDepth == depth,
+                                    onClick = { onSelectIntelligenceDepth(depth) },
+                                    label = { Text(depth.shortTag) },
+                                    modifier = Modifier.testTag("depth_chip_${depth.name}")
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        ToggleRow(
+                            title = "Auto-Remember Personal Context",
+                            subtitle = "Silently learn your name, preferences, and ongoing projects from conversation",
+                            checked = settings.autoLearnMemories,
+                            onChange = onToggleAutoLearnMemories,
+                            testTag = "ai_autolearn_switch"
+                        )
                     }
                 }
                 item {

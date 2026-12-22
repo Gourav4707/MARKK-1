@@ -56,6 +56,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.domain.model.FridayActionCatalog
 import com.example.ui.components.ActionConfirmationDialog
+import com.example.ui.components.LockscreenAvatarHudOverlay
 import com.example.ui.navigation.FridayRoutes
 import com.example.ui.screens.AccessControlHubScreen
 import com.example.ui.screens.ActionPermissionsScreen
@@ -124,6 +125,7 @@ fun FridayAppRoot(viewModel: FridayViewModel) {
     val pendingConfirm by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
     val toastMsg by viewModel.toastMessage.collectAsStateWithLifecycle()
     val visionState by viewModel.visionState.collectAsStateWithLifecycle()
+    val isAvatarHudVisible by viewModel.isAvatarHudOverlayVisible.collectAsStateWithLifecycle()
 
     val systemVoiceFallbackLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -135,7 +137,11 @@ fun FridayAppRoot(viewModel: FridayViewModel) {
                 ?.trim()
             if (!spoken.isNullOrBlank()) {
                 viewModel.submitCommand(spoken, fromVoice = true)
+            } else {
+                viewModel.resumeWakeWordIfEnabled()
             }
+        } else {
+            viewModel.resumeWakeWordIfEnabled()
         }
     }
 
@@ -244,7 +250,8 @@ fun FridayAppRoot(viewModel: FridayViewModel) {
                             onOpenMemory = { navController.navigate(FridayRoutes.MEMORY) },
                             onOpenAccessControl = { switchTab(FridayRoutes.ACCESS_CONTROL) },
                             onOpenSettings = { navController.navigate(FridayRoutes.PRIVACY_SETTINGS) },
-                            onOpenHistory = { navController.navigate(FridayRoutes.TASK_HISTORY) }
+                            onOpenHistory = { navController.navigate(FridayRoutes.TASK_HISTORY) },
+                            onOpenAvatarOverlay = { viewModel.showAvatarHudOverlay(true) }
                         )
                     }
                     composable(FridayRoutes.CHAT) {
@@ -377,10 +384,13 @@ fun FridayAppRoot(viewModel: FridayViewModel) {
                             onSetPitch = { viewModel.setTtsPitch(it) },
                             onSetAutoSpeak = { viewModel.setAutoSpeak(it) },
                             onSetAutoListenFollowUp = { viewModel.setAutoListenFollowUp(it) },
+                            onSelectPersona = { viewModel.setSpeakingPersona(it) },
                             onRefreshAudioRouting = { viewModel.refreshAudioRouting() },
                             onRunMicTest = { viewModel.runMicSignalTest() },
                             onSelectVoice = { viewModel.setSelectedVoice(it) },
-                            onTestSpeak = { viewModel.speakText("FRIDAY voice engine online. System nominal.") }
+                            onTestSpeak = {
+                                viewModel.speakText("Hey there, I'm FRIDAY. How's my voice sounding right now — natural and easy to follow?")
+                            }
                         )
                     }
                     composable(FridayRoutes.AI_MODEL_SETTINGS) {
@@ -389,6 +399,8 @@ fun FridayAppRoot(viewModel: FridayViewModel) {
                             isOnline = isOnline,
                             onBack = { navController.popBackStack() },
                             onSelectModel = { viewModel.setSelectedModel(it) },
+                            onSelectIntelligenceDepth = { viewModel.setIntelligenceDepth(it) },
+                            onToggleAutoLearnMemories = { viewModel.setAutoLearnMemories(it) },
                             onTogglePreferLocal = { viewModel.setPreferLocalSimple(it) }
                         )
                     }
@@ -440,6 +452,24 @@ fun FridayAppRoot(viewModel: FridayViewModel) {
             }
         }
     }
+
+    LockscreenAvatarHudOverlay(
+        visible = isAvatarHudVisible,
+        orbState = orbState,
+        amplitude = amplitude,
+        statusSubtitle = statusSubtitle,
+        partialTranscript = partialTranscript,
+        streamingDraft = streamingDraft,
+        isSpeaking = isSpeaking,
+        isDeviceLocked = viewModel.currentDeviceLocked(),
+        onMicTap = { viewModel.startVoiceCapture() },
+        onStopTap = { viewModel.stopVoiceOrSpeech() },
+        onDismiss = { viewModel.dismissAvatarHudOverlay() },
+        onOpenFullApp = {
+            viewModel.dismissAvatarHudOverlay()
+            switchTab(FridayRoutes.HOME_VOICE)
+        }
+    )
 
     pendingConfirm?.let { req ->
         ActionConfirmationDialog(
