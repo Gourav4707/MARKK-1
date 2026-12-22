@@ -8,6 +8,8 @@ import com.example.domain.model.VoiceLanguage
 import com.example.voice.AudioRoutingMode
 import com.example.voice.FridaySpeechAudioManager
 import com.example.voice.HinglishTextNormalizer
+import com.example.voice.StreamingSentenceSplitter
+import com.example.voice.WakePhraseMatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -77,8 +79,14 @@ class FridayAudioUnitTest {
         assertEquals(RecognizerIntent.ACTION_RECOGNIZE_SPEECH, intent.action)
         assertEquals("hi-IN", intent.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE))
         assertEquals("hi-IN", intent.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE))
-        assertTrue(intent.getBooleanExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false))
+        val additional = intent.getStringArrayListExtra("android.speech.extra.ADDITIONAL_LANGUAGES")
+        assertNotNull(additional)
+        assertTrue(additional!!.contains("hi-IN"))
+        assertTrue(additional.contains("en-IN"))
         assertTrue(intent.getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false))
+        assertTrue(intent.getLongExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 0L) in 700L..1_200L)
+        assertTrue(intent.getLongExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 0L) in 800L..1_500L)
+        assertTrue(intent.getLongExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 0L) in 500L..900L)
     }
 
     @Test
@@ -252,5 +260,56 @@ class FridayAudioUnitTest {
         assertEquals("hi-IN", VoiceLanguage.HINDI.code)
         assertEquals("en-IN", VoiceLanguage.ENGLISH.code)
         assertEquals("en-IN", VoiceLanguage.HINGLISH.code)
+    }
+
+    @Test
+    fun quietSpeechRmsNormalizationRespondsToSoftVoices() {
+        val manager = FridaySpeechAudioManager(getContext())
+        val softSpeech = manager.normalizeRmsForQuietSpeech(1.5f)
+        val silence = manager.normalizeRmsForQuietSpeech(-3f)
+        val loudSpeech = manager.normalizeRmsForQuietSpeech(10f)
+        assertEquals(0f, silence, 0.001f)
+        assertTrue("Soft indoor speech should register clearly", softSpeech >= 0.45f)
+        assertEquals(1f, loudSpeech, 0.001f)
+        manager.release()
+    }
+
+    @Test
+    fun fuzzyWakePhraseMatcherExtractsInlineCommands() {
+        val plainWake = WakePhraseMatcher.extractWakeMatch(listOf("hey friday"))
+        assertNotNull(plainWake)
+        assertEquals("", plainWake?.inlineCommand)
+
+        val oneShot = WakePhraseMatcher.extractWakeMatch(listOf("Hey Friday open gallery and find sunset photos"))
+        assertNotNull(oneShot)
+        assertEquals("open gallery and find sunset photos", oneShot?.inlineCommand)
+
+        val phonetic = WakePhraseMatcher.extractWakeMatch(listOf("a fry day torch jala do"))
+        assertNotNull(phonetic)
+        assertEquals("torch jala do", phonetic?.inlineCommand)
+
+        val hindiWake = WakePhraseMatcher.extractWakeMatch(listOf("हे फ्राइडे गैलरी खोलो"))
+        assertNotNull(hindiWake)
+        assertEquals("गैलरी खोलो", hindiWake?.inlineCommand)
+
+        val nonWake = WakePhraseMatcher.extractWakeMatch(listOf("what is the weather today"))
+        assertNull(nonWake)
+    }
+
+    @Test
+    fun streamingSentenceSplitterHandlesEnglishHindiAndDecimals() {
+        val stream1 = "Sure, turning it on now. Wait"
+        val r1 = StreamingSentenceSplitter.extractReadySentences(stream1, 0)
+        assertEquals(listOf("Sure, turning it on now."), r1.readySentences)
+        assertEquals("Wait", StreamingSentenceSplitter.extractTrailing(stream1, r1.nextConsumedIndex))
+
+        val decimal = "Version 3.5 is fast today. "
+        val r2 = StreamingSentenceSplitter.extractReadySentences(decimal, 0)
+        assertEquals(listOf("Version 3.5 is fast today."), r2.readySentences)
+
+        val hindi = "जी, मैंने टॉर्च चालू कर दी है। कुछ और?"
+        val r3 = StreamingSentenceSplitter.extractReadySentences(hindi, 0)
+        assertEquals(listOf("जी, मैंने टॉर्च चालू कर दी है।"), r3.readySentences)
+        assertEquals("कुछ और?", StreamingSentenceSplitter.extractTrailing(hindi, r3.nextConsumedIndex))
     }
 }

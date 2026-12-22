@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CutCornerShape
@@ -76,7 +77,8 @@ fun AccessControlHubScreen(
     onBack: () -> Unit,
     onOpenAppPermissions: () -> Unit,
     onOpenActionPermissions: (String) -> Unit,
-    onOpenLockedMode: () -> Unit
+    onOpenLockedMode: () -> Unit,
+    onOpenControlMatrix: () -> Unit = {}
 ) {
     val enabledCount = appPermissions.count { it.enabled }
     HudBackground(modifier = Modifier.fillMaxSize()) {
@@ -108,10 +110,44 @@ fun AccessControlHubScreen(
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "Any app outside your authorized list is HARD DENIED. Use L1 Apps → Add Installed App to grant Gallery or any other phone app. Newly installed apps never auto-authorize.",
+                            "Any app outside your authorized list is HARD DENIED. Use L1 Apps or the Control Matrix to grant Gallery, Camera, Messaging or phone apps.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MutedBlueGrey
                         )
+                    }
+                }
+                item {
+                    GlassPanel(
+                        headerCode = "MATRIX.CONSOLE // PRESETS & AUTOMATIONS",
+                        modifier = Modifier.fillMaxWidth().testTag("ac_control_matrix_banner"),
+                        borderColor = ElectricCyan.copy(alpha = 0.7f),
+                        bracketColor = ElectricCyan,
+                        onClick = onOpenControlMatrix
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Apps,
+                                contentDescription = null,
+                                tint = ElectricCyan,
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                Text(
+                                    "APP CONTROL MATRIX",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = ElectricCyan
+                                )
+                                Text(
+                                    "Granular rules for Gallery, Camera, Messaging + 1-tap Security Presets",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MutedBlueGrey
+                                )
+                            }
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ElectricCyan)
+                        }
                     }
                 }
                 item {
@@ -277,7 +313,7 @@ fun AppPermissionsScreen(
 }
 
 @Composable
-private fun InstalledAppPickerDialog(
+internal fun InstalledAppPickerDialog(
     alreadyAuthorizedPackages: Set<String>,
     loadInstalledApps: suspend () -> List<InstalledAppInfo>,
     onSelect: (InstalledAppInfo) -> Unit,

@@ -22,7 +22,9 @@ import com.example.domain.model.AiModelOption
 import com.example.domain.model.AppThemeMode
 import com.example.domain.model.AssistantOrbState
 import com.example.domain.model.DeviceExecutionState
+import com.example.domain.model.ControlMatrixPreset
 import com.example.domain.model.FridayActionCatalog
+import com.example.domain.model.FridayAutomationCatalog
 import com.example.domain.model.InstalledAppInfo
 import com.example.domain.model.MemoryCategory
 import com.example.domain.model.PendingActionRequest
@@ -38,9 +40,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -145,13 +150,26 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     private val _visionState = MutableStateFlow<VisionUiState>(VisionUiState.Idle)
     val visionState: StateFlow<VisionUiState> = _visionState.asStateFlow()
 
+    private val _voiceFallbackEvents = MutableSharedFlow<VoiceLanguage>(extraBufferCapacity = 2)
+    val voiceFallbackEvents: SharedFlow<VoiceLanguage> = _voiceFallbackEvents.asSharedFlow()
+
+    private val _micTestResult = MutableStateFlow<String?>(null)
+    val micTestResult: StateFlow<String?> = _micTestResult.asStateFlow()
+
     @Volatile
     private var lastTurnFromVoice: Boolean = false
 
     @Volatile
     private var userStoppedManually: Boolean = false
 
+    @Volatile
+    private var awaitingFollowUp: Boolean = false
+
+    @Volatile
+    private var consecutiveListenFailures: Int = 0
+
     private var followUpJob: Job? = null
+    private var voiceStartJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -163,7 +181,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                     if (_orbState.value == AssistantOrbState.SPEAKING) {
                         _orbState.value = if (aiEngine.isNetworkAvailable()) AssistantOrbState.IDLE else AssistantOrbState.OFFLINE
                     }
-                    if (settings.value.wakeWordEnabled) {
+                    if (settings.value.wakeWordEnabled && !awaitingFollowUp && !voiceEngine.isListening.value) {
                         WakeWordForegroundService.resumeAfterAssistant(app)
                     }
                 }
@@ -181,9 +199,14 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         viewModelScope.launch {
-            WakeWordForegroundService.wakeDetectedEvents.collect {
-                _statusSubtitle.value = "Hey Friday detected — listening…"
-                startVoiceCapture()
+            WakeWordForegroundService.wakeDetectedEvents.collect { trigger ->
+                if (trigger.inlineCommand.isNotBlank()) {
+                    _statusSubtitle.value = "Heard: \"${trigger.inlineCommand}\""
+                    submitCommand(trigger.inlineCommand, fromVoice = true)
+                } else {
+                    _statusSubtitle.value = "Hey Friday detected — listening…"
+                    startVoiceCapture()
+                }
             }
         }
     }
@@ -222,32 +245,97 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshAudioRouting() = voiceEngine.refreshAudioRouting()
 
+    fun requestSystemVoicePrompt() {
+        followUpJob?.cancel()
+        voiceStartJob?.cancel()
+        awaitingFollowUp = false
+        userStoppedManually = false
+        voiceEngine.cancelListening()
+        voiceEngine.stopSpeaking(invokeCallback = false)
+        if (WakeWordForegroundService.status.value == WakeWordServiceStatus.LISTENING) {
+            WakeWordForegroundService.pauseForAssistant(app)
+        }
+        _statusSubtitle.value = "Opening Android HD voice prompt…"
+        _voiceFallbackEvents.tryEmit(settings.value.voiceLanguage)
+    }
+
+    fun runMicSignalTest() {
+        viewModelScope.launch {
+            _micTestResult.value = "Testing microphone for 2.4 seconds — speak normally…"
+            val wasWake = WakeWordForegroundService.status.value == WakeWordServiceStatus.LISTENING
+            if (wasWake) {
+                WakeWordForegroundService.pauseForAssistant(app)
+                delay(150L)
+            }
+            val result = voiceEngine.runMicSignalTest()
+            _micTestResult.value = result
+            if (wasWake && settings.value.wakeWordEnabled) {
+                WakeWordForegroundService.resumeAfterAssistant(app)
+            }
+        }
+    }
+
     fun startVoiceCapture(isFollowUp: Boolean = false) {
         followUpJob?.cancel()
+        voiceStartJob?.cancel()
+        awaitingFollowUp = false
         userStoppedManually = false
-        voiceEngine.startListening(
-            language = settings.value.voiceLanguage,
-            onFinalResult = { spoken ->
-                submitCommand(spoken, fromVoice = true)
-            },
-            onError = { err, code ->
-                // On hands-free follow-up silence/no-match, exit loop calmly back to standby
-                if (isFollowUp && (code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
-                    lastTurnFromVoice = false
-                    _orbState.value = if (aiEngine.isNetworkAvailable()) AssistantOrbState.IDLE else AssistantOrbState.OFFLINE
-                    _statusSubtitle.value = "Standing by — tap or say Hey Friday."
-                    return@startListening
-                }
-                lastTurnFromVoice = false
-                _orbState.value = AssistantOrbState.ERROR
-                _statusSubtitle.value = err
-                _toastMessage.value = err
+
+        val wakeWasActive = WakeWordForegroundService.status.value == WakeWordServiceStatus.LISTENING
+        if (wakeWasActive) {
+            WakeWordForegroundService.pauseForAssistant(app)
+        }
+
+        voiceStartJob = viewModelScope.launch {
+            // Give Android's SpeechRecognizer binder a brief moment to release the wake-word mic cleanly
+            if (wakeWasActive) {
+                delay(120L)
             }
-        )
+            if (userStoppedManually) return@launch
+            voiceEngine.startListening(
+                language = settings.value.voiceLanguage,
+                onFinalResult = { spoken ->
+                    consecutiveListenFailures = 0
+                    submitCommand(spoken, fromVoice = true)
+                },
+                onError = { err, code ->
+                    // On hands-free follow-up silence/no-match, exit loop calmly back to standby
+                    if (isFollowUp && (code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+                        lastTurnFromVoice = false
+                        awaitingFollowUp = false
+                        _orbState.value = if (aiEngine.isNetworkAvailable()) AssistantOrbState.IDLE else AssistantOrbState.OFFLINE
+                        _statusSubtitle.value = "Standing by — tap or say Hey Friday."
+                        if (settings.value.wakeWordEnabled) {
+                            WakeWordForegroundService.resumeAfterAssistant(app)
+                        }
+                        return@startListening
+                    }
+                    consecutiveListenFailures++
+                    val hardFailure = code == -1 ||
+                        code == SpeechRecognizer.ERROR_SERVER ||
+                        code == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                        code == SpeechRecognizer.ERROR_CLIENT ||
+                        code == SpeechRecognizer.ERROR_NETWORK ||
+                        code == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
+                        code == SpeechRecognizer.ERROR_AUDIO
+                    if (!isFollowUp && (hardFailure || consecutiveListenFailures >= 2)) {
+                        consecutiveListenFailures = 0
+                        _voiceFallbackEvents.tryEmit(settings.value.voiceLanguage)
+                    }
+                    lastTurnFromVoice = false
+                    awaitingFollowUp = false
+                    _orbState.value = AssistantOrbState.ERROR
+                    _statusSubtitle.value = err
+                    _toastMessage.value = err
+                }
+            )
+        }
     }
 
     fun stopVoiceOrSpeech() {
         followUpJob?.cancel()
+        voiceStartJob?.cancel()
+        awaitingFollowUp = false
         userStoppedManually = true
         lastTurnFromVoice = false
         voiceEngine.stopListening()
@@ -258,7 +346,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
 
     fun speakText(text: String, onDone: (() -> Unit)? = null) {
         val s = settings.value
-        voiceEngine.speak(text, s.voiceLanguage, s.ttsSpeechRate, s.ttsPitch, s.selectedVoiceName, onDone)
+        voiceEngine.speak(text, s.voiceLanguage, s.ttsSpeechRate, s.ttsPitch, s.selectedVoiceName, onDone = onDone)
     }
 
     fun submitCommand(rawInput: String, fromVoice: Boolean = false) {
@@ -335,9 +423,12 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
 
-            // 3. Cloud Gemini Reasoning via Firebase AI Logic (streaming + split-timeout failover)
+            // 3. Cloud Gemini Reasoning via Firebase AI Logic (fast voice routing + streaming sentence TTS)
+            val shouldSpeakReply = fromVoice || s.autoSpeakReplies
+            var spokenConsumedIndex = 0
+            var startedStreamingSpeech = false
             try {
-                val history = repository.getRecentMessages(12)
+                val history = repository.getRecentMessages(if (fromVoice) 6 else 12)
                 val approvedMemories = repository.getApprovedContextMemories()
                 val enabledAppNames = currentApps.filter { it.enabled }.map { it.displayName }
                 val outcome = aiEngine.streamChatReply(
@@ -347,19 +438,89 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                     language = s.voiceLanguage,
                     modelOption = s.selectedModel,
                     authorizedAppNames = enabledAppNames,
+                    fastVoiceMode = fromVoice,
                     onChunk = { accumulated ->
                         _streamingDraft.value = accumulated
-                        _statusSubtitle.value = "Receiving response…"
+                        _statusSubtitle.value = if (startedStreamingSpeech) "Speaking…" else "Answering…"
+                        if (shouldSpeakReply && !userStoppedManually) {
+                            val split = com.example.voice.StreamingSentenceSplitter.extractReadySentences(
+                                accumulated,
+                                spokenConsumedIndex
+                            )
+                            if (split.readySentences.isNotEmpty()) {
+                                spokenConsumedIndex = split.nextConsumedIndex
+                                split.readySentences.forEach { sentence ->
+                                    voiceEngine.speak(
+                                        text = sentence,
+                                        language = s.voiceLanguage,
+                                        speechRate = s.ttsSpeechRate,
+                                        pitch = s.ttsPitch,
+                                        preferredVoiceName = s.selectedVoiceName,
+                                        queueAdd = startedStreamingSpeech
+                                    )
+                                    startedStreamingSpeech = true
+                                }
+                            }
+                        }
                     }
                 )
                 _streamingDraft.value = ""
                 prefs.recordTokenUsage(outcome.estimatedTokens)
-                finalizeReply(
-                    text = outcome.fullText,
-                    modelUsed = outcome.modelUsed,
-                    isOffline = false,
-                    shouldSpeak = fromVoice || s.autoSpeakReplies
-                )
+
+                val shouldFollowUp = shouldSpeakReply && s.autoListenFollowUp && lastTurnFromVoice && !userStoppedManually
+                val followUpCallback: (() -> Unit)? = if (shouldFollowUp) {
+                    {
+                        if (!userStoppedManually && settings.value.autoListenFollowUp) {
+                            followUpJob?.cancel()
+                            followUpJob = viewModelScope.launch {
+                                _statusSubtitle.value = "Listening for follow-up…"
+                                delay(250L)
+                                if (!userStoppedManually && !voiceEngine.isSpeaking.value) {
+                                    startVoiceCapture(isFollowUp = true)
+                                } else {
+                                    awaitingFollowUp = false
+                                }
+                            }
+                        } else {
+                            awaitingFollowUp = false
+                        }
+                    }
+                } else null
+
+                if (startedStreamingSpeech) {
+                    val trailing = com.example.voice.StreamingSentenceSplitter.extractTrailing(
+                        outcome.fullText,
+                        spokenConsumedIndex
+                    )
+                    awaitingFollowUp = shouldFollowUp
+                    if (trailing.isNotBlank() && !userStoppedManually) {
+                        voiceEngine.speak(
+                            text = trailing,
+                            language = s.voiceLanguage,
+                            speechRate = s.ttsSpeechRate,
+                            pitch = s.ttsPitch,
+                            preferredVoiceName = s.selectedVoiceName,
+                            queueAdd = true,
+                            onDone = followUpCallback
+                        )
+                    } else {
+                        voiceEngine.attachOnSpeechQueueDone(followUpCallback)
+                    }
+                    finalizeReply(
+                        text = outcome.fullText,
+                        modelUsed = outcome.modelUsed,
+                        isOffline = false,
+                        shouldSpeak = false,
+                        alreadyStreamingSpeech = true
+                    )
+                } else {
+                    finalizeReply(
+                        text = outcome.fullText,
+                        modelUsed = outcome.modelUsed,
+                        isOffline = false,
+                        shouldSpeak = shouldSpeakReply
+                    )
+                }
             } catch (e: TimeoutCancellationException) {
                 _streamingDraft.value = ""
                 Log.e(TAG, "Gemini timed out", e)
@@ -597,7 +758,8 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         modelUsed: String,
         isOffline: Boolean,
         shouldSpeak: Boolean,
-        isError: Boolean = false
+        isError: Boolean = false,
+        alreadyStreamingSpeech: Boolean = false
     ) {
         repository.addMessage(
             ChatMessageEntity(
@@ -615,8 +777,12 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             isOffline && !aiEngine.isNetworkAvailable() -> AssistantOrbState.OFFLINE
             else -> AssistantOrbState.IDLE
         }
+        if (alreadyStreamingSpeech) {
+            return
+        }
         if (shouldSpeak && !isError) {
             val shouldFollowUp = settings.value.autoListenFollowUp && lastTurnFromVoice && !userStoppedManually
+            awaitingFollowUp = shouldFollowUp
             speakText(
                 text = text,
                 onDone = if (shouldFollowUp) {
@@ -625,15 +791,21 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                             followUpJob?.cancel()
                             followUpJob = viewModelScope.launch {
                                 _statusSubtitle.value = "Listening for follow-up…"
-                                delay(550L)
+                                delay(250L)
                                 if (!userStoppedManually && !voiceEngine.isSpeaking.value) {
                                     startVoiceCapture(isFollowUp = true)
+                                } else {
+                                    awaitingFollowUp = false
                                 }
                             }
+                        } else {
+                            awaitingFollowUp = false
                         }
                     }
                 } else null
             )
+        } else {
+            awaitingFollowUp = false
         }
     }
 
@@ -718,6 +890,77 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     fun updateActionPermission(action: ActionPermissionEntity) {
         viewModelScope.launch {
             repository.setActionAccess(action)
+        }
+    }
+
+    fun updateActionPermissionDetailed(
+        action: ActionPermissionEntity,
+        enabled: Boolean,
+        allowedWhenLocked: Boolean,
+        requiresConfirmation: Boolean
+    ) {
+        viewModelScope.launch {
+            val updated = action.copy(
+                enabled = enabled,
+                allowedWhenLocked = allowedWhenLocked,
+                requiresConfirmation = requiresConfirmation
+            )
+            repository.setActionAccess(updated)
+        }
+    }
+
+    fun toggleAutomationRule(ruleId: String, enable: Boolean) {
+        viewModelScope.launch {
+            prefs.toggleAutomationRule(ruleId, enable)
+            val rule = FridayAutomationCatalog.defaultRules.firstOrNull { it.ruleId == ruleId }
+            val name = rule?.title ?: ruleId
+            _toastMessage.value = "$name ${if (enable) "active" else "paused"}."
+        }
+    }
+
+    fun setAllAutomationRules(ruleIds: Set<String>) {
+        viewModelScope.launch {
+            prefs.setAllAutomationRules(ruleIds)
+        }
+    }
+
+    fun applyControlMatrixPreset(preset: ControlMatrixPreset) {
+        viewModelScope.launch {
+            when (preset) {
+                ControlMatrixPreset.STRICT -> {
+                    prefs.setLockedSafeModeEnabled(false)
+                    prefs.setRequireConfirmForMedium(true)
+                    prefs.setAllAutomationRules(emptySet())
+                    val apps = appPermissions.value
+                    apps.forEach { app ->
+                        repository.setAppAccess(app.packageName, app.displayName, enabled = app.enabled, lockedModeEnabled = false)
+                    }
+                    _toastMessage.value = "Strict Security Preset applied: Keyguard locked out, all actions require confirmation."
+                }
+                ControlMatrixPreset.BALANCED -> {
+                    prefs.setLockedSafeModeEnabled(true)
+                    prefs.setRequireConfirmForMedium(false)
+                    prefs.setAllAutomationRules(FridayAutomationCatalog.defaultActiveRuleIds)
+                    val apps = appPermissions.value
+                    apps.forEach { app ->
+                        val safeForLocked = app.packageName == FridayActionCatalog.PKG_SPOTIFY ||
+                            app.packageName == FridayActionCatalog.PKG_SYSTEM ||
+                            app.packageName == FridayActionCatalog.PKG_YOUTUBE
+                        repository.setAppAccess(app.packageName, app.displayName, enabled = true, lockedModeEnabled = safeForLocked)
+                    }
+                    _toastMessage.value = "Balanced Preset applied: Optimized for smooth voice assistance."
+                }
+                ControlMatrixPreset.AUTONOMOUS -> {
+                    prefs.setLockedSafeModeEnabled(true)
+                    prefs.setRequireConfirmForMedium(false)
+                    prefs.setAllAutomationRules(FridayAutomationCatalog.allRuleIds)
+                    val apps = appPermissions.value
+                    apps.forEach { app ->
+                        repository.setAppAccess(app.packageName, app.displayName, enabled = true, lockedModeEnabled = true)
+                    }
+                    _toastMessage.value = "Max Automation Preset applied: All app controls & rules active."
+                }
+            }
         }
     }
 
@@ -852,6 +1095,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         followUpJob?.cancel()
+        voiceStartJob?.cancel()
         voiceEngine.release()
         super.onCleared()
     }

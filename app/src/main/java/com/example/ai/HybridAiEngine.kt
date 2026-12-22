@@ -27,8 +27,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 
 private const val TAG = "HybridAiEngine"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 12_000L
+private const val FALLBACK_TIMEOUT_MS = 16_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -62,7 +62,8 @@ class HybridAiEngine(private val context: Context) {
     private fun buildSystemPrompt(
         language: VoiceLanguage,
         memories: List<MemoryEntity>,
-        authorizedAppNames: List<String>
+        authorizedAppNames: List<String>,
+        fastVoiceMode: Boolean = false
     ): Content {
         val memoryBlock = if (memories.isEmpty()) {
             "No approved user memories stored yet."
@@ -79,15 +80,20 @@ class HybridAiEngine(private val context: Context) {
             VoiceLanguage.HINGLISH -> "Reply naturally in crisp Hinglish (a smooth, authentic mix of English and Hindi like an intelligent Indian assistant)."
             VoiceLanguage.ENGLISH -> "Reply in sharp, calm, concise English."
         }
+        val lengthDirective = if (fastVoiceMode) {
+            "Speed rule: This is a live voice conversation. Answer immediately in 1-2 short, natural spoken sentences max with zero markdown or filler, unless the user explicitly asks for detailed steps."
+        } else {
+            "Keep voice-oriented replies concise (2-4 sentences unless the user asks for detail, code, or a document)."
+        }
         val text = """
-            You are FRIDAY, a futuristic, calm, sharp, and loyal personal AI assistant for Android.
-            Tone: crisp, composed, witty when light, zero fluff, directly helpful.
+            You are FRIDAY, a warm, expressive, friendly, and human-like personal AI companion for Android.
+            Tone: conversational, natural, expressive, warm, empathetic, and spoken-first (like talking to a real human friend or assistant, never robotic, stiff, or overly formal).
             Language rule: $langDirective (Always adapt smoothly if the user switches between Hindi, English, or Hinglish.)
             Safety & honesty rules:
             - Never claim to have performed an Android action (like playing Spotify, opening Gallery, toggling flashlight, or sending a message) unless the Android client actually executed and verified it.
             - You cannot access banking apps, bypass lock screens, or read unauthorized apps.
             - Currently authorized apps & controls: $appsList. Any other app must first be granted by the user in Access Control -> App Registry -> Add Installed App.
-            - Keep voice-oriented replies concise (2-4 sentences unless the user asks for detail, code, or a document).
+            - $lengthDirective
             User-approved memories for context:
             $memoryBlock
         """.trimIndent()
@@ -192,22 +198,24 @@ class HybridAiEngine(private val context: Context) {
         language: VoiceLanguage,
         modelOption: AiModelOption,
         authorizedAppNames: List<String> = emptyList(),
+        fastVoiceMode: Boolean = false,
         onChunk: (String) -> Unit
     ): AiStreamOutcome {
-        val sysPrompt = buildSystemPrompt(language, memories, authorizedAppNames)
-        val cacheKey = "${language.name}:${memories.hashCode()}:${authorizedAppNames.hashCode()}"
+        val sysPrompt = buildSystemPrompt(language, memories, authorizedAppNames, fastVoiceMode)
+        val cacheKey = "${language.name}:$fastVoiceMode:${memories.hashCode()}:${authorizedAppNames.hashCode()}"
         val primary = getOrCreateModel("gemini-4-hydrogen", ThinkingLevel.LOW, sysPrompt, cacheKey)
         val fallback = getOrCreateModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sysPrompt, cacheKey)
 
+        val historyLimit = if (fastVoiceMode) 6 else 12
         val chatHistory = history
             .filter { (it.role == "user" || it.role == "model") && !it.isError && it.text.isNotBlank() }
-            .takeLast(12)
+            .takeLast(historyLimit)
             .map { msg -> content(msg.role) { text(msg.text) } }
 
         return runWithFallback(
             primary = primary,
             fallback = fallback,
-            useFastOnly = modelOption == AiModelOption.FAST_CLOUD
+            useFastOnly = fastVoiceMode || modelOption == AiModelOption.FAST_CLOUD
         ) { model, modelId ->
             val chat = model.startChat(history = chatHistory)
             val buffer = StringBuilder()

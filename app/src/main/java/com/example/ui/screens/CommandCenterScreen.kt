@@ -45,6 +45,7 @@ import com.example.ui.components.HudBackground
 import com.example.ui.components.HudTopBar
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TechKey
+import com.example.ui.components.TelemetryCell
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CrimsonDenied
 import com.example.ui.theme.DimLabel
@@ -68,7 +69,8 @@ fun CommandCenterScreen(
     onOpenMemory: () -> Unit,
     onOpenVision: () -> Unit,
     onOpenAccessControl: () -> Unit,
-    onOpenAnalytics: () -> Unit = {}
+    onOpenAnalytics: () -> Unit = {},
+    onOpenMatrix: () -> Unit = {}
 ) {
     var newItemText by remember { mutableStateOf("") }
     var selectedKind by remember { mutableStateOf("TASK") }
@@ -110,7 +112,7 @@ fun CommandCenterScreen(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TechKey("MEMORY", "GRAPH", onOpenMemory, modifier = Modifier.weight(1f).testTag("cc_memory_btn"))
                         TechKey("VISION", "OCR", onOpenVision, modifier = Modifier.weight(1f).testTag("cc_vision_btn"))
-                        TechKey("CHARTS", "STATS", onOpenAnalytics, modifier = Modifier.weight(1f).testTag("cc_charts_btn"))
+                        TechKey("MATRIX", "RULES", onOpenMatrix, modifier = Modifier.weight(1f).testTag("cc_matrix_btn"), accent = ElectricCyan)
                         TechKey("SECURE", "POLICY", onOpenAccessControl, modifier = Modifier.weight(1f).testTag("cc_security_btn"))
                     }
                 }
@@ -345,11 +347,3 @@ fun CommandCenterScreen(
     }
 }
 
-@Composable
-private fun TelemetryCell(label: String, value: String, valueColor: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier) {
-    Column(modifier = modifier) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = DimLabel)
-        Spacer(Modifier.height(2.dp))
-        Text(value, style = MaterialTheme.typography.labelLarge, color = valueColor)
-    }
-}

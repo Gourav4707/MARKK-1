@@ -60,8 +60,8 @@ object LocalIntentClassifier {
             }
         }
 
-        // 4. Flashlight / Torch (EN / HI / Hinglish)
-        if (listOf("flashlight", "torch", "टॉर्च", "फ्लैशलाइट", "light jala", "light band").any { it in lower }) {
+        // 4. Flashlight / Torch (EN / HI / Hinglish + STT phonetic variants)
+        if (listOf("flashlight", "flaslight", "flash light", "torch", "torchlight", "torc", "टॉर्च", "फ्लैशलाइट", "light jala", "light band").any { it in lower }) {
             val isOff = listOf("off", "band", "close", "stop", "बंद", "ऑफ").any { it in lower }
             val isOn = listOf("on", "jala", "chalu", "start", "turn on", "जलाओ", "चालू", "ऑन").any { it in lower }
             return LocalIntentMatch(
@@ -75,7 +75,7 @@ object LocalIntentClassifier {
         }
 
         // 5. Battery status
-        if (listOf("battery", "बैटरी", "charge kitna", "charging status").any { it in lower }) {
+        if (listOf("battery", "batery", "बैटरी", "charge kitna", "charge kitni", "charging status").any { it in lower }) {
             return LocalIntentMatch(
                 packageName = FridayActionCatalog.PKG_SYSTEM,
                 actionId = FridayActionCatalog.ACT_BATTERY_STATUS
@@ -115,10 +115,10 @@ object LocalIntentClassifier {
         if (listOf("unmute", "अनम्यूट").any { it in lower }) {
             return LocalIntentMatch(FridayActionCatalog.PKG_SYSTEM, FridayActionCatalog.ACT_VOLUME_UNMUTE)
         }
-        if (listOf("mute", "म्यूट", "awaaz band", "awaz band").any { it in lower }) {
+        if (listOf("mute", "म्यूट", "awaaz band", "awaz band", "awaj band", "aawaz band").any { it in lower }) {
             return LocalIntentMatch(FridayActionCatalog.PKG_SYSTEM, FridayActionCatalog.ACT_VOLUME_MUTE)
         }
-        if (listOf("volume", "आवाज़", "awaaz", "awaz", "sound").any { it in lower }) {
+        if (listOf("volume", "volum", "आवाज़", "awaaz", "aawaz", "awaz", "awaj", "sound").any { it in lower }) {
             val explicitPct = percentRegex.find(lower)?.groupValues?.get(1)?.toIntOrNull()
             return when {
                 explicitPct != null && explicitPct in 0..100 -> LocalIntentMatch(
@@ -138,10 +138,10 @@ object LocalIntentClassifier {
         }
 
         // 9. Wi-Fi & Bluetooth settings shortcuts
-        if (listOf("wifi", "wi-fi", "वाईफाई", "वाई-फाई").any { it in lower }) {
+        if (listOf("wifi", "wi-fi", "wi fi", "wyfi", "वाईफाई", "वाई-फाई").any { it in lower }) {
             return LocalIntentMatch(FridayActionCatalog.PKG_SYSTEM, FridayActionCatalog.ACT_WIFI_SETTINGS)
         }
-        if (listOf("bluetooth", "ब्लूटूथ").any { it in lower }) {
+        if (listOf("bluetooth", "blutooth", "blu tooth", "ब्लूटूथ").any { it in lower }) {
             return LocalIntentMatch(FridayActionCatalog.PKG_SYSTEM, FridayActionCatalog.ACT_BLUETOOTH_SETTINGS)
         }
 
@@ -239,8 +239,8 @@ object LocalIntentClassifier {
             }
         }
 
-        // 16. Gallery / Photos search & open (EN / HI / Hinglish)
-        val galleryKeywords = listOf("gallery", "google photos", "photos", "pictures", "pics", "गैलरी", "फोटो", "तस्वीरें")
+        // 16. Gallery / Photos search & open (EN / HI / Hinglish + STT phonetic variants)
+        val galleryKeywords = listOf("gallery", "galery", "gellary", "galry", "google photos", "photos", "photoes", "photo", "poto", "pictures", "pics", "गैलरी", "फोटो", "तस्वीरें")
         val galleryVerbs = listOf("open", "find", "search", "show", "look for", "kholo", "dhundo", "dhundho", "khojo", "dikhao", "nikalo", "mein", "me ", "खोलो", "ढूंढो", "दिखाओ")
         if (galleryKeywords.any { it in lower } && galleryVerbs.any { it in lower }) {
             val authorizedGallery = authorizedApps.firstOrNull {
@@ -255,7 +255,35 @@ object LocalIntentClassifier {
             }
         }
 
-        // 17. Dynamic matching for ANY other user-authorized installed app
+        // 17. Camera voice triggers (Take photo, record video, open camera)
+        val cameraKeywords = listOf("camera", "kamera", "photo khicho", "take photo", "take a picture", "snap photo", "record video", "video record", "कैमरा", "फोटो खींचो")
+        if (cameraKeywords.any { it in lower }) {
+            val authorizedCamera = authorizedApps.firstOrNull {
+                it.enabled && FridayActionCatalog.isCameraApp(it.packageName, it.displayName)
+            }
+            val targetPkg = authorizedCamera?.packageName ?: FridayActionCatalog.PKG_CAMERA
+            val isVideo = listOf("record video", "video record").any { it in lower }
+            val isPhoto = listOf("take photo", "photo khicho", "take a picture", "snap photo", "picture").any { it in lower }
+            return when {
+                isVideo -> LocalIntentMatch(targetPkg, FridayActionCatalog.ACT_RECORD_VIDEO)
+                isPhoto -> LocalIntentMatch(targetPkg, FridayActionCatalog.ACT_TAKE_PHOTO)
+                else -> LocalIntentMatch(targetPkg, FridayActionCatalog.ACT_OPEN_APP)
+            }
+        }
+
+        // 18. Messaging voice triggers (Send message, text, sms)
+        val messageKeywords = listOf("send message", "send a message", "draft message", "text message", "send sms", "संदेश", "मैसेज")
+        if (messageKeywords.any { it in lower }) {
+            val authorizedMessaging = authorizedApps.firstOrNull {
+                it.enabled && FridayActionCatalog.isMessagingApp(it.packageName, it.displayName)
+            }
+            val targetPkg = authorizedMessaging?.packageName ?: FridayActionCatalog.PKG_MESSAGING
+            val cleanMsg = text.replace(Regex("(?i)\\b(please|send|a|message|draft|text|sms|to|saying|that|bhejo|likho)\\b"), " ")
+                .replace(Regex("\\s+"), " ").trim()
+            return LocalIntentMatch(targetPkg, FridayActionCatalog.ACT_DRAFT_MESSAGE, query = cleanMsg)
+        }
+
+        // 19. Dynamic matching for ANY other user-authorized installed app
         val customApps = authorizedApps
             .filter { it.enabled && it.packageName !in FridayActionCatalog.corePackageNames }
             .sortedByDescending { it.displayName.length }
@@ -296,7 +324,7 @@ object LocalIntentClassifier {
         return raw
             .replace(
                 Regex(
-                    "(?i)\\b(please|open|launch|go to|check|and|in|on|my|the|from|google photos|photos|photo|gallery|pictures|pics|find|search|for|show|me|look|kholo|aur|mein|me|ke|ki|ka|dhundo|dhundho|khojo|dikhao|nikalo)\\b"
+                    "(?i)\\b(please|open|launch|go to|check|and|in|on|my|the|from|google photos|photos|photoes|photo|poto|gallery|galery|gellary|galry|pictures|pics|find|search|for|show|me|look|of|kholo|aur|mein|me|ke|ki|ka|dhundo|dhundho|khojo|dikhao|nikalo)\\b"
                 ),
                 " "
             )

@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.AlarmClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import com.example.domain.model.ActionExecutionResult
@@ -62,11 +63,16 @@ class AndroidActionEngine(private val context: Context) {
                 InstalledAppInfo(
                     packageName = pkg,
                     displayName = label.ifBlank { pkg },
-                    isGallery = FridayActionCatalog.isGalleryApp(pkg, label)
+                    isGallery = FridayActionCatalog.isGalleryApp(pkg, label),
+                    isCamera = FridayActionCatalog.isCameraApp(pkg, label),
+                    isMessaging = FridayActionCatalog.isMessagingApp(pkg, label)
                 )
             }
             .distinctBy { it.packageName }
-            .sortedWith(compareByDescending<InstalledAppInfo> { it.isGallery }.thenBy { it.displayName.lowercase() })
+            .sortedWith(
+                compareByDescending<InstalledAppInfo> { it.isGallery || it.isCamera || it.isMessaging }
+                    .thenBy { it.displayName.lowercase() }
+            )
             .toList()
     }
 
@@ -654,6 +660,69 @@ class AndroidActionEngine(private val context: Context) {
                     "Opened $appLabel."
                 }
                 ActionExecutionResult.Success(msg, if (cleanQuery.isNotBlank()) "Opening $appLabel. Search for $cleanQuery inside." else "Opening $appLabel.")
+            }
+            FridayActionCatalog.ACT_TAKE_PHOTO -> {
+                val cameraIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                    setPackage(packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }.takeIf { it.resolveActivity(pm) != null }
+                    ?: Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
+                        setPackage(packageName)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }.takeIf { it.resolveActivity(pm) != null }
+                    ?: pm.getLaunchIntentForPackage(packageName)
+                if (cameraIntent != null) {
+                    cameraIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(cameraIntent)
+                    ActionExecutionResult.Success("Opened Camera ready to take photo.", "Opening Camera.")
+                } else {
+                    ActionExecutionResult.Failed("Couldn't launch camera for $appLabel.", "Couldn't open camera.")
+                }
+            }
+            FridayActionCatalog.ACT_RECORD_VIDEO -> {
+                val videoIntent = Intent(MediaStore.ACTION_VIDEO_CAPTURE).apply {
+                    setPackage(packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }.takeIf { it.resolveActivity(pm) != null }
+                    ?: Intent(MediaStore.INTENT_ACTION_VIDEO_CAMERA).apply {
+                        setPackage(packageName)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }.takeIf { it.resolveActivity(pm) != null }
+                    ?: pm.getLaunchIntentForPackage(packageName)
+                if (videoIntent != null) {
+                    videoIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(videoIntent)
+                    ActionExecutionResult.Success("Opened Camera in video mode.", "Opening video camera.")
+                } else {
+                    ActionExecutionResult.Failed("Couldn't launch video camera for $appLabel.", "Couldn't open video camera.")
+                }
+            }
+            FridayActionCatalog.ACT_DRAFT_MESSAGE -> {
+                val smsIntent = Intent(Intent.ACTION_SENDTO).apply {
+                    data = Uri.parse("smsto:")
+                    setPackage(packageName)
+                    if (cleanQuery.isNotBlank()) {
+                        putExtra("sms_body", cleanQuery)
+                    }
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }.takeIf { it.resolveActivity(pm) != null }
+                    ?: Intent(Intent.ACTION_VIEW).apply {
+                        type = "vnd.android-dir/mms-sms"
+                        setPackage(packageName)
+                        if (cleanQuery.isNotBlank()) {
+                            putExtra("sms_body", cleanQuery)
+                        }
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }.takeIf { it.resolveActivity(pm) != null }
+                    ?: pm.getLaunchIntentForPackage(packageName)
+                if (smsIntent != null) {
+                    smsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(smsIntent)
+                    val msg = if (cleanQuery.isNotBlank()) "Drafted message in $appLabel: '$cleanQuery'." else "Opened $appLabel compose screen."
+                    ActionExecutionResult.Success(msg, msg)
+                } else {
+                    ActionExecutionResult.Failed("Couldn't open message composer for $appLabel.", "Couldn't open message composer.")
+                }
             }
             else -> ActionExecutionResult.Failed(
                 reason = "Action '$actionId' is not supported for $appLabel.",

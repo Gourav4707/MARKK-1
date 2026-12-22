@@ -30,6 +30,8 @@ class VoiceEngine(context: Context) {
 
     fun refreshAudioRouting() = audioManager.refreshAudioRouting()
 
+    suspend fun runMicSignalTest(): String = audioManager.runMicSignalTest()
+
     fun startListening(
         language: VoiceLanguage,
         onFinalResult: (String) -> Unit,
@@ -52,9 +54,14 @@ class VoiceEngine(context: Context) {
         speechRate: Float,
         pitch: Float,
         preferredVoiceName: String = "",
+        queueAdd: Boolean = false,
         onDone: (() -> Unit)? = null
     ) {
-        audioManager.speak(text, language, speechRate, pitch, preferredVoiceName, onDone)
+        audioManager.speak(text, language, speechRate, pitch, preferredVoiceName, queueAdd, onDone)
+    }
+
+    fun attachOnSpeechQueueDone(onDone: (() -> Unit)?) {
+        audioManager.attachOnSpeechQueueDone(onDone)
     }
 
     fun stopSpeaking(invokeCallback: Boolean = false) {

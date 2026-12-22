@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
 private const val TAG = "WakeWordService"
+private const val EXTRA_ADDITIONAL_LANGUAGES = "android.speech.extra.ADDITIONAL_LANGUAGES"
 
 enum class WakeWordServiceStatus(val label: String) {
     STOPPED("OFF"),
@@ -40,6 +41,32 @@ enum class WakeWordServiceStatus(val label: String) {
     PAUSED_SPEAKING("ECHO SUPPRESSED"),
     TRIGGERED("WAKE DETECTED"),
     ERROR("UNAVAILABLE")
+}
+
+data class WakeTriggerEvent(
+    val inlineCommand: String = ""
+)
+
+object WakePhraseMatcher {
+    private val wakePatterns = listOf(
+        Regex("(?i)\\b(?:hey|hi|ok|okay|hello|he|a|are|suno)\\s+(?:friday|fry\\s*day|frida|fried\\s*day|fridays)\\b[,\\s]*"),
+        Regex("(?:हे|हाय|है|अरे|सुनो|ओके)\\s*(?:फ्राइडे|फ्राईडे)[,\\s]*")
+    )
+
+    fun extractWakeMatch(candidates: List<String>): WakeTriggerEvent? {
+        for (raw in candidates) {
+            val cleaned = raw.trim()
+            if (cleaned.isBlank()) continue
+            for (pattern in wakePatterns) {
+                val match = pattern.find(cleaned)
+                if (match != null) {
+                    val trailing = cleaned.substring(match.range.last + 1).trim()
+                    return WakeTriggerEvent(inlineCommand = trailing)
+                }
+            }
+        }
+        return null
+    }
 }
 
 /**
@@ -202,8 +229,14 @@ class WakeWordForegroundService : Service() {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "en-IN")
+                putStringArrayListExtra(EXTRA_ADDITIONAL_LANGUAGES, arrayListOf("hi-IN", "en-IN"))
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                // Do NOT force EXTRA_PREFER_OFFLINE=true — phones without offline packs silently drop soft speech
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4_500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1_400L)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
             }
             sr.startListening(intent)
@@ -215,27 +248,25 @@ class WakeWordForegroundService : Service() {
     }
 
     private fun checkForWakePhrase(candidates: List<String>) {
-        val matched = candidates.any { raw ->
-            val lower = raw.lowercase(Locale.ROOT)
-            lower.contains("hey friday") ||
-                lower.contains("ok friday") ||
-                lower.contains("hi friday") ||
-                lower.contains("हे फ्राइडे") ||
-                lower.contains("हाय फ्राइडे")
+        if (isPausedForAssistant) return
+        val match = WakePhraseMatcher.extractWakeMatch(candidates) ?: return
+        _status.value = WakeWordServiceStatus.TRIGGERED
+        _lastDiagnostic.value = if (match.inlineCommand.isNotBlank()) {
+            "Wake phrase + command heard: \"${match.inlineCommand}\""
+        } else {
+            "Wake phrase detected! Activating command capture."
         }
-        if (matched && !isPausedForAssistant) {
-            _status.value = WakeWordServiceStatus.TRIGGERED
-            _lastDiagnostic.value = "Wake phrase detected! Activating command capture."
-            isPausedForAssistant = true
-            destroyRecognizer()
-            _wakeDetectedEvents.tryEmit(Unit)
-            // Bring MainActivity forward safely only when user enabled wake-word
-            val launchIntent = Intent(this, MainActivity::class.java).apply {
-                action = ACTION_WAKE_TRIGGERED
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
-            runCatching { startActivity(launchIntent) }
+        isPausedForAssistant = true
+        handler.removeCallbacks(restartRunnable)
+        destroyRecognizer()
+        _wakeDetectedEvents.tryEmit(match)
+        // Bring MainActivity forward safely only when user enabled wake-word
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            action = ACTION_WAKE_TRIGGERED
+            putExtra(EXTRA_INLINE_COMMAND, match.inlineCommand)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
+        runCatching { startActivity(launchIntent) }
     }
 
     private fun acquireWakeLock() {
@@ -337,6 +368,7 @@ class WakeWordForegroundService : Service() {
         const val ACTION_PAUSE_WINDOW = "com.example.friday.ACTION_WAKE_PAUSE"
         const val ACTION_RESUME_WINDOW = "com.example.friday.ACTION_WAKE_RESUME"
         const val ACTION_WAKE_TRIGGERED = "com.example.friday.ACTION_WAKE_TRIGGERED"
+        const val EXTRA_INLINE_COMMAND = "com.example.friday.EXTRA_INLINE_COMMAND"
 
         private val _status = MutableStateFlow(WakeWordServiceStatus.STOPPED)
         val status: StateFlow<WakeWordServiceStatus> = _status.asStateFlow()
@@ -344,8 +376,8 @@ class WakeWordForegroundService : Service() {
         private val _lastDiagnostic = MutableStateFlow("Wake-word listening is off.")
         val lastDiagnostic: StateFlow<String> = _lastDiagnostic.asStateFlow()
 
-        private val _wakeDetectedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
-        val wakeDetectedEvents: SharedFlow<Unit> = _wakeDetectedEvents.asSharedFlow()
+        private val _wakeDetectedEvents = MutableSharedFlow<WakeTriggerEvent>(extraBufferCapacity = 4)
+        val wakeDetectedEvents: SharedFlow<WakeTriggerEvent> = _wakeDetectedEvents.asSharedFlow()
 
         fun start(context: Context) {
             val intent = Intent(context, WakeWordForegroundService::class.java).apply {
@@ -363,6 +395,7 @@ class WakeWordForegroundService : Service() {
 
         fun pauseForAssistant(context: Context) {
             if (_status.value == WakeWordServiceStatus.STOPPED) return
+            _status.value = WakeWordServiceStatus.PAUSED_SPEAKING
             val intent = Intent(context, WakeWordForegroundService::class.java).apply {
                 action = ACTION_PAUSE_WINDOW
             }

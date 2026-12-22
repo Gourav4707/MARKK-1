@@ -567,3 +567,18 @@ fun ActionConfirmationDialog(
         }
     )
 }
+
+@Composable
+fun TelemetryCell(
+    label: String,
+    value: String,
+    valueColor: Color = ElectricCyan,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Text(label.uppercase(), style = MaterialTheme.typography.labelSmall, color = DimLabel)
+        Spacer(Modifier.height(2.dp))
+        Text(value, style = MaterialTheme.typography.labelLarge, color = valueColor)
+    }
+}
+

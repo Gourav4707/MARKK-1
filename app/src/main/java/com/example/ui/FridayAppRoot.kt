@@ -1,5 +1,10 @@
 package com.example.ui
 
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +60,7 @@ import com.example.ui.navigation.FridayRoutes
 import com.example.ui.screens.AccessControlHubScreen
 import com.example.ui.screens.ActionPermissionsScreen
 import com.example.ui.screens.AiModelSettingsScreen
+import com.example.ui.screens.AppControlMatrixScreen
 import com.example.ui.screens.AppPermissionsScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.CommandCenterScreen
@@ -114,14 +120,42 @@ fun FridayAppRoot(viewModel: FridayViewModel) {
     val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
     val audioRoutingMode by viewModel.audioRoutingMode.collectAsStateWithLifecycle()
     val audioDiagnostics by viewModel.audioDiagnostics.collectAsStateWithLifecycle()
+    val micTestResult by viewModel.micTestResult.collectAsStateWithLifecycle()
     val pendingConfirm by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
     val toastMsg by viewModel.toastMessage.collectAsStateWithLifecycle()
     val visionState by viewModel.visionState.collectAsStateWithLifecycle()
+
+    val systemVoiceFallbackLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull { it.isNotBlank() }
+                ?.trim()
+            if (!spoken.isNullOrBlank()) {
+                viewModel.submitCommand(spoken, fromVoice = true)
+            }
+        }
+    }
 
     LaunchedEffect(toastMsg) {
         toastMsg?.let {
             snackbarHostState.showSnackbar(it)
             viewModel.clearToast()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.voiceFallbackEvents.collect { lang ->
+            val fallbackIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.code)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak naturally to FRIDAY…")
+                putStringArrayListExtra("android.speech.extra.ADDITIONAL_LANGUAGES", arrayListOf("hi-IN", "en-IN"))
+            }
+            runCatching { systemVoiceFallbackLauncher.launch(fallbackIntent) }
+                .onFailure { viewModel.postToast("No speech app installed on this phone.") }
         }
     }
 
@@ -197,6 +231,7 @@ fun FridayAppRoot(viewModel: FridayViewModel) {
                             recentMessages = messages,
                             recentTasks = taskHistory,
                             onMicTap = { viewModel.startVoiceCapture() },
+                            onSystemMicTap = { viewModel.requestSystemVoicePrompt() },
                             onStopTap = { viewModel.stopVoiceOrSpeech() },
                             onToggleWakeWord = { viewModel.setWakeWordEnabled(it) },
                             onAudioRouteTap = {
@@ -243,7 +278,8 @@ fun FridayAppRoot(viewModel: FridayViewModel) {
                             onOpenMemory = { navController.navigate(FridayRoutes.MEMORY) },
                             onOpenVision = { navController.navigate(FridayRoutes.VISION) },
                             onOpenAccessControl = { switchTab(FridayRoutes.ACCESS_CONTROL) },
-                            onOpenAnalytics = { navController.navigate(FridayRoutes.TASK_HISTORY) }
+                            onOpenAnalytics = { navController.navigate(FridayRoutes.TASK_HISTORY) },
+                            onOpenMatrix = { navController.navigate(FridayRoutes.APP_CONTROL_MATRIX) }
                         )
                     }
                     composable(FridayRoutes.MEMORY) {
@@ -262,7 +298,29 @@ fun FridayAppRoot(viewModel: FridayViewModel) {
                             onBack = { switchTab(FridayRoutes.HOME_VOICE) },
                             onOpenAppPermissions = { navController.navigate(FridayRoutes.APP_PERMISSIONS) },
                             onOpenActionPermissions = { pkg -> navController.navigate(FridayRoutes.actionPermissionsRoute(pkg)) },
-                            onOpenLockedMode = { navController.navigate(FridayRoutes.LOCKED_MODE) }
+                            onOpenLockedMode = { navController.navigate(FridayRoutes.LOCKED_MODE) },
+                            onOpenControlMatrix = { navController.navigate(FridayRoutes.APP_CONTROL_MATRIX) }
+                        )
+                    }
+                    composable(FridayRoutes.APP_CONTROL_MATRIX) {
+                        AppControlMatrixScreen(
+                            settings = settings,
+                            appPermissions = appPermissions,
+                            allActions = allActions,
+                            executionState = viewModel.currentExecutionState(),
+                            loadInstalledApps = { viewModel.loadInstalledApps() },
+                            onAddInstalledApp = { viewModel.authorizeInstalledApp(it) },
+                            onRemoveCustomApp = { viewModel.removeCustomApp(it) },
+                            onToggleApp = { p, en -> viewModel.toggleAppAccess(p, en) },
+                            onToggleLocked = { p, en -> viewModel.toggleAppLockedMode(p, en) },
+                            onRevokeAll = { viewModel.revokeAppAll(it) },
+                            onUpdateActionPermissionDetailed = { act, en, lock, conf ->
+                                viewModel.updateActionPermissionDetailed(act, en, lock, conf)
+                            },
+                            onToggleAutomationRule = { ruleId, en -> viewModel.toggleAutomationRule(ruleId, en) },
+                            onApplyPreset = { viewModel.applyControlMatrixPreset(it) },
+                            onOpenActionPermissions = { pkg -> navController.navigate(FridayRoutes.actionPermissionsRoute(pkg)) },
+                            onBack = { navController.popBackStack() }
                         )
                     }
                     composable(FridayRoutes.APP_PERMISSIONS) {
@@ -310,6 +368,7 @@ fun FridayAppRoot(viewModel: FridayViewModel) {
                             wakeWordStatus = wakeStatus,
                             wakeWordDiagnostic = wakeDiagnostic,
                             audioDiagnostics = audioDiagnostics,
+                            micTestResult = micTestResult,
                             availableVoices = availableVoices,
                             onBack = { navController.popBackStack() },
                             onToggleWakeWord = { viewModel.setWakeWordEnabled(it) },
@@ -319,6 +378,7 @@ fun FridayAppRoot(viewModel: FridayViewModel) {
                             onSetAutoSpeak = { viewModel.setAutoSpeak(it) },
                             onSetAutoListenFollowUp = { viewModel.setAutoListenFollowUp(it) },
                             onRefreshAudioRouting = { viewModel.refreshAudioRouting() },
+                            onRunMicTest = { viewModel.runMicSignalTest() },
                             onSelectVoice = { viewModel.setSelectedVoice(it) },
                             onTestSpeak = { viewModel.speakText("FRIDAY voice engine online. System nominal.") }
                         )

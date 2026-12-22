@@ -31,6 +31,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -114,59 +116,86 @@ fun FridayHolographicAvatar(
         else -> 1.0f
     }
 
-    val isAnimated = state != AssistantOrbState.IDLE && state != AssistantOrbState.OFFLINE
+    val isAnimated = state != AssistantOrbState.OFFLINE
     val pulse: Float
     val scanBeamY: Float
     val ringRot: Float
+    val breathScale: Float
+    val torsoSway: Float
+    val headTilt: Float
 
-    if (isAnimated) {
-        val infinite = rememberInfiniteTransition(label = "fridayAvatar")
-        val p by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(
-                    durationMillis = when (state) {
-                        AssistantOrbState.SPEAKING -> 540
-                        AssistantOrbState.LISTENING -> 780
-                        AssistantOrbState.PROCESSING -> 850
-                        AssistantOrbState.EXECUTING -> 640
-                        else -> 1200
-                    },
-                    easing = FastOutSlowInEasing
-                ),
-                repeatMode = RepeatMode.Reverse
+    val infinite = rememberInfiniteTransition(label = "fridayAvatar")
+    val p by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = when (state) {
+                    AssistantOrbState.SPEAKING -> 420
+                    AssistantOrbState.LISTENING -> 650
+                    AssistantOrbState.PROCESSING -> 850
+                    AssistantOrbState.EXECUTING -> 640
+                    else -> 1800
+                },
+                easing = FastOutSlowInEasing
             ),
-            label = "avatarPulse"
-        )
-        val sy by infinite.animateFloat(
-            initialValue = -0.1f,
-            targetValue = 1.1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(
-                    durationMillis = if (state == AssistantOrbState.PROCESSING) 1400 else 3200,
-                    easing = LinearEasing
-                ),
-                repeatMode = RepeatMode.Restart
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "avatarPulse"
+    )
+    val sy by infinite.animateFloat(
+        initialValue = -0.1f,
+        targetValue = 1.1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = if (state == AssistantOrbState.PROCESSING) 1400 else 3200,
+                easing = LinearEasing
             ),
-            label = "scanBeamY"
-        )
-        val rr by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween((18000 * tempo).toInt().coerceAtLeast(3200), easing = LinearEasing)
-            ),
-            label = "ringRot"
-        )
-        pulse = p
-        scanBeamY = sy
-        ringRot = rr
-    } else {
-        pulse = 0.2f
-        scanBeamY = -1f
-        ringRot = 0f
-    }
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "scanBeamY"
+    )
+    val rr by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween((18000 * tempo).toInt().coerceAtLeast(3200), easing = LinearEasing)
+        ),
+        label = "ringRot"
+    )
+    val bs by infinite.animateFloat(
+        initialValue = 0.985f,
+        targetValue = 1.018f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(if (state == AssistantOrbState.SPEAKING) 380 else 1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "breathScale"
+    )
+    val ts by infinite.animateFloat(
+        initialValue = -1.5f,
+        targetValue = 1.5f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(if (state == AssistantOrbState.SPEAKING) 520 else 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "torsoSway"
+    )
+    val ht by infinite.animateFloat(
+        initialValue = -1.0f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(if (state == AssistantOrbState.SPEAKING) 460 else 1900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "headTilt"
+    )
+    pulse = p
+    scanBeamY = sy
+    ringRot = rr
+    breathScale = bs
+    torsoSway = ts
+    headTilt = ht
 
     val smoothAmp by animateFloatAsState(
         targetValue = if (state == AssistantOrbState.LISTENING || state == AssistantOrbState.SPEAKING) {
@@ -182,6 +211,7 @@ fun FridayHolographicAvatar(
         modifier = modifier
             .width(width)
             .height(height)
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
             .semantics {
                 val label = if (state == AssistantOrbState.PROCESSING) "THINKING" else state.hudLabel
                 contentDescription = "FRIDAY holographic AI avatar, state $label. Tap to talk or interrupt."
@@ -274,12 +304,12 @@ fun FridayHolographicAvatar(
                 }
             }
 
-            // Outer degree vernier ticks
-            val tickCount = 40
+            // Optimized outer degree vernier ticks (reduced vertex count for 60 FPS)
+            val tickCount = 24
             for (i in 0 until tickCount) {
                 val deg = i * (360f / tickCount) - ringRot * 0.18f
                 val rad = Math.toRadians(deg.toDouble())
-                val isMajor = i % 5 == 0
+                val isMajor = i % 4 == 0
                 val inner = arcR * if (isMajor) 0.94f else 0.97f
                 val outer = arcR * 1.01f
                 drawLine(
@@ -302,47 +332,39 @@ fun FridayHolographicAvatar(
             }
         }
 
-        // ── 2. THE FRIDAY AVATAR IMAGE WITH CORNER BRACKET RETICLE ──
+        // ── 2. THE FRIDAY AVATAR IMAGE WITH FIXED FRAME & ISOLATED BODY MOVEMENT ──
         Box(
             modifier = Modifier
                 .size(width = width * 0.78f, height = height * 0.76f)
-                .offset(y = (-14).dp),
+                .offset(y = (-14).dp)
+                .clip(CutCornerShape(topEnd = 12.dp, bottomStart = 12.dp))
+                .background(com.example.ui.theme.PanelSurface)
+                .border(
+                    1.2.dp,
+                    auraColor.copy(alpha = if (state == AssistantOrbState.OFFLINE) 0.4f else 0.85f),
+                    CutCornerShape(topEnd = 12.dp, bottomStart = 12.dp)
+                ),
             contentAlignment = Alignment.Center
         ) {
-            // Precision corner reticle brackets framing FRIDAY
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val bw = 16.dp.toPx()
-                val sw = if (state == AssistantOrbState.EXECUTING) 2.4f else 1.4f
-                val bc = if (state == AssistantOrbState.EXECUTING) VerifiedEmerald else auraColor.copy(alpha = 0.75f)
-
-                // Top-left bracket
-                drawLine(bc, Offset(0f, 0f), Offset(bw, 0f), sw)
-                drawLine(bc, Offset(0f, 0f), Offset(0f, bw), sw)
-                // Top-right bracket
-                drawLine(bc, Offset(size.width, 0f), Offset(size.width - bw, 0f), sw)
-                drawLine(bc, Offset(size.width, 0f), Offset(size.width, bw), sw)
-                // Bottom-left bracket
-                drawLine(bc, Offset(0f, size.height), Offset(bw, size.height), sw)
-                drawLine(bc, Offset(0f, size.height), Offset(0f, size.height - bw), sw)
-                // Bottom-right bracket
-                drawLine(bc, Offset(size.width, size.height), Offset(size.width - bw, size.height), sw)
-                drawLine(bc, Offset(size.width, size.height), Offset(size.width, size.height - bw), sw)
-            }
-
-            // Comic Avatar Image
+            // Exact User-Provided Reference Image as Live Holographic Model with Bounded Body Movement & Viseme Phoneme Sync
+            val currentTime = System.currentTimeMillis()
+            val phonemeScale = com.example.voice.RealTimePhonemeExtractor.calculatePhonemeScale(
+                smoothAmp,
+                currentTime
+            )
+            val expression = com.example.voice.FacialMorphTargets.resolveExpression(state, currentTime)
             Image(
                 painter = painterResource(id = R.drawable.friday_avatar),
-                contentDescription = "FRIDAY AI holographic avatar",
+                contentDescription = "FRIDAY live holographic talking model",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(6.dp)
-                    .clip(CutCornerShape(topEnd = 12.dp, bottomStart = 12.dp))
-                    .background(com.example.ui.theme.PanelSurface)
-                    .border(
-                        1.2.dp,
-                        auraColor.copy(alpha = if (state == AssistantOrbState.OFFLINE) 0.4f else 0.85f),
-                        CutCornerShape(topEnd = 12.dp, bottomStart = 12.dp)
+                    .graphicsLayer(
+                        scaleX = (breathScale + (smoothAmp * 0.05f) + (expression.smileIntensity * 0.015f)) * phonemeScale,
+                        scaleY = (breathScale + (smoothAmp * 0.05f) + (expression.concentrationIntensity * 0.01f)) * phonemeScale,
+                        translationX = torsoSway,
+                        rotationZ = headTilt + (expression.browTilt * 2.5f),
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.42f)
                     )
             )
 

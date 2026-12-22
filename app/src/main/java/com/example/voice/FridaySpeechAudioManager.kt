@@ -1,23 +1,34 @@
 package com.example.voice
 
+import android.Manifest
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.example.domain.model.VoiceLanguage
+import kotlinx.coroutines.withContext
+import kotlin.math.log10
+import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,6 +64,9 @@ data class AudioDiagnostics(
     val activeLocaleTag: String = "en-IN",
     val activeVoiceCount: Int = 0,
     val routingMode: AudioRoutingMode = AudioRoutingMode.NORMAL,
+    val recognizerServiceName: String = "Default",
+    val micMuted: Boolean = false,
+    val lastErrorCode: Int? = null,
     val lastError: String? = null
 )
 
@@ -79,7 +93,11 @@ class FridaySpeechAudioManager(private val context: Context) {
     private var audioFocusRequest: AudioFocusRequest? = null
     private var speakingAmplitudeJob: Job? = null
     private var activeUtteranceCallback: (() -> Unit)? = null
+    @Volatile private var lastQueuedUtteranceId: String? = null
+    @Volatile private var lastCompletedUtteranceId: String? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var activeListenRunnable: Runnable? = null
+    private var sessionToken: Int = 0
 
     // ── Observable Reactive States ──
 
@@ -166,23 +184,30 @@ class FridaySpeechAudioManager(private val context: Context) {
             override fun onStart(utteranceId: String?) {
                 _isSpeaking.value = true
                 // Echo suppression: Ensure microphone listening is terminated immediately
-                mainHandler.post { cancelListeningInternal() }
+                if (_isListening.value || speechRecognizer != null) {
+                    mainHandler.post { cancelListeningInternal() }
+                }
                 startSpeakingAmplitudeSimulation()
             }
 
             override fun onDone(utteranceId: String?) {
-                _isSpeaking.value = false
-                stopSpeakingAmplitudeSimulation()
-                abandonAudioFocus()
-                mainHandler.post {
-                    val cb = activeUtteranceCallback
-                    activeUtteranceCallback = null
-                    cb?.invoke()
+                lastCompletedUtteranceId = utteranceId
+                val isFinalQueued = utteranceId == null || utteranceId == lastQueuedUtteranceId
+                if (isFinalQueued) {
+                    _isSpeaking.value = false
+                    stopSpeakingAmplitudeSimulation()
+                    abandonAudioFocus()
+                    mainHandler.post {
+                        val cb = activeUtteranceCallback
+                        activeUtteranceCallback = null
+                        cb?.invoke()
+                    }
                 }
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
+                lastCompletedUtteranceId = utteranceId
                 _isSpeaking.value = false
                 stopSpeakingAmplitudeSimulation()
                 abandonAudioFocus()
@@ -201,86 +226,340 @@ class FridaySpeechAudioManager(private val context: Context) {
         return SpeechRecognizer.isRecognitionAvailable(context)
     }
 
+    fun hasRecordAudioPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
     fun startListening(
         language: VoiceLanguage,
         onFinalResult: (String) -> Unit,
         onError: (String, Int) -> Unit
     ) {
+        startListeningInternal(
+            language = language,
+            onFinalResult = onFinalResult,
+            onError = onError,
+            retryCount = 0,
+            useSystemDefaultLocale = false
+        )
+    }
+
+    fun resolveBestRecognitionComponent(): ComponentName? {
+        return runCatching {
+            val pm = context.packageManager
+            val intent = Intent(RecognitionService.SERVICE_INTERFACE)
+            val services = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentServices(intent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentServices(intent, 0)
+            }
+            if (services.isEmpty()) return null
+            val pkgPriority = listOf(
+                "com.google.android.googlequicksearchbox",
+                "com.google.android.tts",
+                "com.google.android.as"
+            )
+            val preferred = pkgPriority.firstNotNullOfOrNull { targetPkg ->
+                services.firstOrNull { it.serviceInfo.packageName == targetPkg }
+            } ?: services.first()
+            ComponentName(preferred.serviceInfo.packageName, preferred.serviceInfo.name)
+        }.getOrNull()
+    }
+
+    private fun createBestSpeechRecognizer(preferSystemDefault: Boolean = false): Pair<SpeechRecognizer, String> {
+        if (!preferSystemDefault) {
+            val preferredComponent = resolveBestRecognitionComponent()
+            if (preferredComponent != null) {
+                runCatching {
+                    return SpeechRecognizer.createSpeechRecognizer(context, preferredComponent) to preferredComponent.packageName
+                }.onFailure {
+                    Log.w(TAG, "Bound SpeechRecognizer failed for $preferredComponent, trying default", it)
+                }
+            }
+        }
+        if (SpeechRecognizer.isRecognitionAvailable(context)) {
+            runCatching {
+                return SpeechRecognizer.createSpeechRecognizer(context) to "system-default"
+            }.onFailure {
+                Log.w(TAG, "Default SpeechRecognizer failed, checking on-device", it)
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+            return SpeechRecognizer.createOnDeviceSpeechRecognizer(context) to "on-device"
+        }
+        return SpeechRecognizer.createSpeechRecognizer(context) to "system-default"
+    }
+
+    fun isMicMuted(): Boolean = runCatching { audioManager?.isMicrophoneMute == true }.getOrDefault(false)
+
+    suspend fun runMicSignalTest(durationMs: Long = 2_400L): String = withContext(Dispatchers.IO) {
+        if (!hasRecordAudioPermission()) {
+            return@withContext "Mic permission not granted. Allow Microphone access first."
+        }
+        if (isMicMuted()) {
+            return@withContext "Microphone is MUTED in Android audio settings!"
+        }
+        val sampleRate = 16_000
+        val channelConfig = AudioFormat.CHANNEL_IN_MONO
+        val encoding = AudioFormat.ENCODING_PCM_16BIT
+        val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, encoding)
+        if (minBuf <= 0) {
+            return@withContext "Audio hardware returned invalid buffer size ($minBuf)."
+        }
+        val bufferSize = (minBuf * 2).coerceAtLeast(4096)
+        val recorder = try {
+            AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, channelConfig, encoding, bufferSize)
+        } catch (e: SecurityException) {
+            return@withContext "Android blocked microphone capture: ${e.localizedMessage}"
+        } catch (e: Exception) {
+            return@withContext "Mic init failed: ${e.localizedMessage}"
+        }
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            runCatching { recorder.release() }
+            return@withContext "Microphone is busy or unavailable (used by another app/service)."
+        }
+        val pcm = ShortArray(bufferSize / 2)
+        var peakDb = -90.0
+        var avgDbSum = 0.0
+        var chunks = 0
+        try {
+            recorder.startRecording()
+            val endAt = System.currentTimeMillis() + durationMs
+            while (System.currentTimeMillis() < endAt) {
+                val read = recorder.read(pcm, 0, pcm.size)
+                if (read > 0) {
+                    var sumSq = 0.0
+                    for (i in 0 until read) {
+                        val s = pcm[i].toDouble()
+                        sumSq += s * s
+                    }
+                    val rms = sqrt(sumSq / read)
+                    val db = if (rms > 1.0) 20.0 * log10(rms / 32767.0) else -90.0
+                    if (db > peakDb) peakDb = db
+                    avgDbSum += db
+                    chunks++
+                }
+            }
+        } catch (e: Exception) {
+            return@withContext "Mic read error: ${e.localizedMessage}"
+        } finally {
+            runCatching { recorder.stop() }
+            runCatching { recorder.release() }
+        }
+        if (chunks == 0) {
+            return@withContext "No audio samples received from mic."
+        }
+        val avgDb = avgDbSum / chunks
+        val verdict = when {
+            peakDb < -52.0 -> "Very quiet/no signal detected. Check mic hole, case, or Bluetooth headset."
+            peakDb < -35.0 -> "Normal soft voice detected clearly — mic is healthy."
+            else -> "Strong, clear voice signal detected — mic is working great."
+        }
+        "Peak ${peakDb.toInt()} dBFS (avg ${avgDb.toInt()} dBFS). $verdict"
+    }
+
+    private fun startListeningInternal(
+        language: VoiceLanguage,
+        onFinalResult: (String) -> Unit,
+        onError: (String, Int) -> Unit,
+        retryCount: Int,
+        useSystemDefaultLocale: Boolean
+    ) {
         mainHandler.post {
+            activeListenRunnable?.let { mainHandler.removeCallbacks(it) }
+            activeListenRunnable = null
+
             // Barge-in: Immediately cut off any playing TTS audio without firing follow-up callback
             if (_isSpeaking.value) {
                 stopSpeaking(invokeCallback = false)
             }
 
-            if (!isSpeechRecognitionAvailable()) {
-                val errorMsg = "Android Speech Recognition service is unavailable on this device."
+            if (!hasRecordAudioPermission()) {
+                val msg = mapSpeechError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+                _voiceError.value = msg
+                publishDiagnostics(lastError = msg, lastErrorCode = SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+                onError(msg, SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+                return@post
+            }
+
+            if (isMicMuted()) {
+                val msg = "Your phone microphone is currently muted. Unmute it and try again."
+                _voiceError.value = msg
+                publishDiagnostics(lastError = msg, lastErrorCode = SpeechRecognizer.ERROR_AUDIO)
+                onError(msg, SpeechRecognizer.ERROR_AUDIO)
+                return@post
+            }
+
+            val hasOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            if (!isSpeechRecognitionAvailable() && !hasOnDevice) {
+                val errorMsg = "No Speech Recognition service found. Opening Google voice dialog…"
                 _voiceError.value = errorMsg
-                publishDiagnostics(lastError = errorMsg)
+                publishDiagnostics(lastError = errorMsg, lastErrorCode = -1)
                 onError(errorMsg, -1)
                 return@post
             }
 
+            ensureNormalAudioModeForListening()
+
             _currentLanguage.value = language
             _voiceError.value = null
-            _partialTranscript.value = ""
-            cancelListeningInternal()
+            if (retryCount == 0) {
+                _partialTranscript.value = ""
+            }
 
-            val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+            // Destroy any previous recognizer WITHOUT flashing isListening=false to UI observers
+            destroyRecognizerOnly()
+
+            val myToken = ++sessionToken
+            var lastPartial = ""
+            var resultDelivered = false
+            var speechSeen = false
+
+            val (recognizer, serviceLabel) = try {
+                createBestSpeechRecognizer(preferSystemDefault = retryCount > 0)
+            } catch (e: Exception) {
+                _isListening.value = false
+                val msg = e.localizedMessage ?: "Failed to create speech recognizer."
+                _voiceError.value = msg
+                publishDiagnostics(lastError = msg, lastErrorCode = -1)
+                onError(msg, -1)
+                return@post
+            }
             speechRecognizer = recognizer
+
+            fun scheduleDestroyAndCleanup() {
+                val toDestroy = recognizer
+                if (speechRecognizer === toDestroy) {
+                    speechRecognizer = null
+                }
+                // Defer destroy off the RecognitionListener binder callback to prevent dead-object issues on Samsung/Pixel
+                mainHandler.post {
+                    runCatching {
+                        toDestroy.cancel()
+                        toDestroy.destroy()
+                    }
+                }
+            }
+
+            fun deliverResult(text: String) {
+                if (resultDelivered || myToken != sessionToken) return
+                resultDelivered = true
+                _isListening.value = false
+                _amplitude.value = 0f
+                _partialTranscript.value = text
+                scheduleDestroyAndCleanup()
+                onFinalResult(text)
+            }
 
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
+                    if (myToken != sessionToken) return
                     _isListening.value = true
                 }
 
                 override fun onBeginningOfSpeech() {
+                    if (myToken != sessionToken) return
+                    speechSeen = true
                     _isListening.value = true
                 }
 
                 override fun onRmsChanged(rmsdB: Float) {
-                    val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                    _amplitude.value = normalized
+                    if (myToken != sessionToken) return
+                    _amplitude.value = normalizeRmsForQuietSpeech(rmsdB)
                 }
 
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
 
                 override fun onEndOfSpeech() {
-                    _isListening.value = false
+                    if (myToken != sessionToken) return
                     _amplitude.value = 0f
                 }
 
                 override fun onError(error: Int) {
-                    _isListening.value = false
+                    if (myToken != sessionToken || resultDelivered) return
                     _amplitude.value = 0f
-                    val message = mapSpeechError(error)
-                    cancelListeningInternal()
-                    if (error != SpeechRecognizer.ERROR_CLIENT) {
+                    scheduleDestroyAndCleanup()
+
+                    // Rescue partial transcript before failing on NO_MATCH/TIMEOUT
+                    if ((error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
+                        lastPartial.isNotBlank()
+                    ) {
+                        Log.i(TAG, "Rescued soft-voice partial transcript after error=$error: '$lastPartial'")
+                        deliverResult(lastPartial)
+                        return
+                    }
+
+                    // Fast single retry for transient busy/audio/locale errors
+                    if (retryCount < 1 && error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                        val r = Runnable {
+                            startListeningInternal(language, onFinalResult, onError, retryCount + 1, useSystemDefaultLocale)
+                        }
+                        activeListenRunnable = r
+                        mainHandler.postDelayed(r, 180L)
+                        return
+                    }
+                    if (retryCount < 1 && error == SpeechRecognizer.ERROR_AUDIO && !speechSeen) {
+                        val r = Runnable {
+                            startListeningInternal(language, onFinalResult, onError, retryCount + 1, useSystemDefaultLocale)
+                        }
+                        activeListenRunnable = r
+                        mainHandler.postDelayed(r, 160L)
+                        return
+                    }
+                    if (!useSystemDefaultLocale && (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_CLIENT)) {
+                        val r = Runnable {
+                            startListeningInternal(language, onFinalResult, onError, retryCount + 1, useSystemDefaultLocale = true)
+                        }
+                        activeListenRunnable = r
+                        mainHandler.postDelayed(r, 100L)
+                        return
+                    }
+
+                    _isListening.value = false
+                    val message = "${mapSpeechError(error)} [code $error · $serviceLabel]"
+                    if (error != SpeechRecognizer.ERROR_CLIENT || retryCount >= 1) {
                         _voiceError.value = message
-                        publishDiagnostics(lastError = message)
+                        publishDiagnostics(
+                            recognizerServiceName = serviceLabel,
+                            lastError = message,
+                            lastErrorCode = error
+                        )
                         onError(message, error)
                     }
                 }
 
                 override fun onResults(results: Bundle?) {
-                    _isListening.value = false
-                    _amplitude.value = 0f
-                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    val text = matches?.firstOrNull().orEmpty().trim()
-                    _partialTranscript.value = text
+                    if (myToken != sessionToken || resultDelivered) return
+                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                    val best = matches.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+                    val finalCandidate = best.ifBlank { lastPartial.trim() }
 
-                    if (text.isNotBlank()) {
-                        onFinalResult(text)
+                    if (finalCandidate.isNotBlank()) {
+                        deliverResult(finalCandidate)
                     } else {
-                        onError("I didn't catch that. Tap the mic and try again.", SpeechRecognizer.ERROR_NO_MATCH)
+                        _isListening.value = false
+                        _amplitude.value = 0f
+                        scheduleDestroyAndCleanup()
+                        val msg = "No speech matched [code 7 · $serviceLabel]. Try again or tap HD Mic."
+                        _voiceError.value = msg
+                        publishDiagnostics(recognizerServiceName = serviceLabel, lastError = msg, lastErrorCode = SpeechRecognizer.ERROR_NO_MATCH)
+                        onError(msg, SpeechRecognizer.ERROR_NO_MATCH)
                     }
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
+                    if (myToken != sessionToken) return
                     val partial = partialResults
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
+                        ?.firstOrNull { it.isNotBlank() }
+                        ?.trim()
                         .orEmpty()
                     if (partial.isNotBlank()) {
+                        speechSeen = true
+                        lastPartial = partial
                         _partialTranscript.value = partial
                     }
                 }
@@ -288,33 +567,62 @@ class FridaySpeechAudioManager(private val context: Context) {
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
             })
 
-            val intent = buildSpeechIntent(language)
+            val intent = buildSpeechIntent(language, useSystemDefaultLocale)
             try {
                 recognizer.startListening(intent)
                 _isListening.value = true
-                publishDiagnostics(activeLocaleTag = language.code, lastError = null)
+                publishDiagnostics(
+                    activeLocaleTag = if (useSystemDefaultLocale) Locale.getDefault().toLanguageTag() else language.code,
+                    recognizerServiceName = serviceLabel,
+                    lastError = null,
+                    lastErrorCode = null
+                )
             } catch (e: Exception) {
                 _isListening.value = false
+                scheduleDestroyAndCleanup()
                 val msg = e.localizedMessage ?: "Failed to start speech recognition."
                 _voiceError.value = msg
-                publishDiagnostics(lastError = msg)
+                publishDiagnostics(recognizerServiceName = serviceLabel, lastError = msg, lastErrorCode = -1)
                 onError(msg, -1)
             }
         }
     }
 
-    internal fun buildSpeechIntent(language: VoiceLanguage): Intent {
+    internal fun normalizeRmsForQuietSpeech(rmsdB: Float): Float {
+        return ((rmsdB + 3f) / 9f).coerceIn(0f, 1f)
+    }
+
+    internal fun buildSpeechIntent(
+        language: VoiceLanguage,
+        useSystemDefaultLocale: Boolean = false
+    ): Intent {
         return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+
+            // Snappy thresholds: fast end-of-speech capture for quick voice turns
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1_200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
+
+            if (useSystemDefaultLocale) {
+                val sysTag = Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, sysTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, sysTag)
+                return@apply
+            }
 
             when (language) {
                 VoiceLanguage.HINDI -> {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "hi-IN")
-                    putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, true)
+                    // Allow mixed English app/action names inside Hindi sentences
+                    putStringArrayListExtra(
+                        EXTRA_ADDITIONAL_LANGUAGES,
+                        arrayListOf("hi-IN", "en-IN")
+                    )
                 }
                 VoiceLanguage.ENGLISH -> {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
@@ -336,8 +644,21 @@ class FridaySpeechAudioManager(private val context: Context) {
         }
     }
 
+    private fun ensureNormalAudioModeForListening() {
+        val am = audioManager ?: return
+        runCatching {
+            if (am.mode == AudioManager.MODE_IN_COMMUNICATION &&
+                _routingMode.value != AudioRoutingMode.BLUETOOTH_SCO
+            ) {
+                am.mode = AudioManager.MODE_NORMAL
+            }
+        }
+    }
+
     fun stopListening() {
         mainHandler.post {
+            activeListenRunnable?.let { mainHandler.removeCallbacks(it) }
+            activeListenRunnable = null
             try {
                 speechRecognizer?.stopListening()
             } catch (_: Exception) {
@@ -349,17 +670,24 @@ class FridaySpeechAudioManager(private val context: Context) {
 
     fun cancelListening() {
         mainHandler.post {
+            activeListenRunnable?.let { mainHandler.removeCallbacks(it) }
+            activeListenRunnable = null
+            sessionToken++
             cancelListeningInternal()
         }
     }
 
-    private fun cancelListeningInternal() {
+    private fun destroyRecognizerOnly() {
         try {
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
         } catch (_: Exception) {
         }
         speechRecognizer = null
+    }
+
+    private fun cancelListeningInternal() {
+        destroyRecognizerOnly()
         _isListening.value = false
         _amplitude.value = 0f
     }
@@ -371,26 +699,34 @@ class FridaySpeechAudioManager(private val context: Context) {
     fun speak(
         text: String,
         language: VoiceLanguage,
-        speechRate: Float = 1.0f,
+        speechRate: Float = 1.15f,
         pitch: Float = 1.0f,
         preferredVoiceName: String = "",
+        queueAdd: Boolean = false,
         onDone: (() -> Unit)? = null
     ) {
         if (!ttsReady || text.isBlank()) {
-            onDone?.invoke()
+            if (!queueAdd) onDone?.invoke()
             return
         }
 
         mainHandler.post {
-            cancelListeningInternal()
-            requestAudioFocus()
+            if (!queueAdd) {
+                cancelListeningInternal()
+                requestAudioFocus()
+                lastCompletedUtteranceId = null
+            }
 
-            activeUtteranceCallback = onDone
+            if (onDone != null || !queueAdd) {
+                activeUtteranceCallback = onDone
+            }
 
             val cleanedText = HinglishTextNormalizer.prepareTtsSpokenText(text)
             if (cleanedText.isBlank()) {
-                activeUtteranceCallback = null
-                onDone?.invoke()
+                if (!queueAdd) {
+                    activeUtteranceCallback = null
+                    onDone?.invoke()
+                }
                 return@post
             }
 
@@ -413,7 +749,29 @@ class FridaySpeechAudioManager(private val context: Context) {
 
             _isSpeaking.value = true
             val utteranceId = UUID.randomUUID().toString()
-            tts?.speak(cleanedText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            lastQueuedUtteranceId = utteranceId
+            val mode = if (queueAdd) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
+            tts?.speak(cleanedText, mode, null, utteranceId)
+        }
+    }
+
+    /**
+     * Attaches a completion callback to the most recently queued streaming utterance.
+     * Fires immediately if TTS has already finished speaking that utterance.
+     */
+    fun attachOnSpeechQueueDone(onDone: (() -> Unit)?) {
+        mainHandler.post {
+            if (onDone == null) {
+                activeUtteranceCallback = null
+                return@post
+            }
+            val queued = lastQueuedUtteranceId
+            if (!_isSpeaking.value && (queued == null || queued == lastCompletedUtteranceId)) {
+                activeUtteranceCallback = null
+                onDone()
+            } else {
+                activeUtteranceCallback = onDone
+            }
         }
     }
 
@@ -423,6 +781,8 @@ class FridaySpeechAudioManager(private val context: Context) {
                 tts?.stop()
             } catch (_: Exception) {
             }
+            lastQueuedUtteranceId = null
+            lastCompletedUtteranceId = null
             _isSpeaking.value = false
             stopSpeakingAmplitudeSimulation()
             abandonAudioFocus()
@@ -541,14 +901,21 @@ class FridaySpeechAudioManager(private val context: Context) {
 
     private fun publishDiagnostics(
         activeLocaleTag: String = _diagnostics.value.activeLocaleTag,
-        lastError: String? = _diagnostics.value.lastError
+        recognizerServiceName: String = _diagnostics.value.recognizerServiceName,
+        lastError: String? = _diagnostics.value.lastError,
+        lastErrorCode: Int? = _diagnostics.value.lastErrorCode
     ) {
+        val hasOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
         _diagnostics.value = AudioDiagnostics(
             ttsReady = ttsReady,
-            sttAvailable = runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false),
+            sttAvailable = runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false) || hasOnDevice,
             activeLocaleTag = activeLocaleTag,
             activeVoiceCount = _availableVoices.value.size,
             routingMode = _routingMode.value,
+            recognizerServiceName = recognizerServiceName,
+            micMuted = isMicMuted(),
+            lastErrorCode = lastErrorCode,
             lastError = lastError
         )
     }
@@ -571,6 +938,9 @@ class FridaySpeechAudioManager(private val context: Context) {
                 runCatching { audioManager?.unregisterAudioDeviceCallback(cb) }
             }
             audioDeviceCallback = null
+            activeListenRunnable?.let { mainHandler.removeCallbacks(it) }
+            activeListenRunnable = null
+            sessionToken++
             cancelListeningInternal()
             stopSpeakingAmplitudeSimulation()
             tts?.stop()

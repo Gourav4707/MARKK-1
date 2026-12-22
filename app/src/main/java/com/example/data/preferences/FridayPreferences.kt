@@ -7,9 +7,11 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.AiModelOption
 import com.example.domain.model.AppThemeMode
+import com.example.domain.model.FridayAutomationCatalog
 import com.example.domain.model.VoiceLanguage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -23,10 +25,10 @@ data class FridaySettings(
     val voiceLanguage: VoiceLanguage = VoiceLanguage.HINGLISH,
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
     val autoListenFollowUp: Boolean = true,
-    val ttsSpeechRate: Float = 1.0f,
+    val ttsSpeechRate: Float = 1.15f,
     val ttsPitch: Float = 1.0f,
     val selectedVoiceName: String = "",
-    val selectedModel: AiModelOption = AiModelOption.HYBRID_AUTO,
+    val selectedModel: AiModelOption = AiModelOption.FAST_CLOUD,
     val preferLocalForSimple: Boolean = true,
     val lockedSafeModeEnabled: Boolean = true,
     val requireConfirmForMedium: Boolean = false,
@@ -34,7 +36,8 @@ data class FridaySettings(
     val localOnlyPrivacyMode: Boolean = false,
     val autoSpeakReplies: Boolean = true,
     val totalTokensUsed: Long = 0L,
-    val totalAiRequests: Int = 0
+    val totalAiRequests: Int = 0,
+    val enabledAutomationRules: Set<String> = FridayAutomationCatalog.defaultActiveRuleIds
 )
 
 class FridayPreferences(private val context: Context) {
@@ -57,11 +60,12 @@ class FridayPreferences(private val context: Context) {
         val AUTO_SPEAK = booleanPreferencesKey("auto_speak")
         val TOTAL_TOKENS = longPreferencesKey("total_tokens")
         val TOTAL_REQUESTS = intPreferencesKey("total_requests")
+        val APP_AUTOMATION_RULES = stringSetPreferencesKey("app_automation_rules")
     }
 
     val settings: Flow<FridaySettings> = context.fridayDataStore.data.map { prefs ->
         val langName = prefs[Keys.VOICE_LANGUAGE] ?: VoiceLanguage.HINGLISH.name
-        val modelName = prefs[Keys.SELECTED_MODEL] ?: AiModelOption.HYBRID_AUTO.name
+        val modelName = prefs[Keys.SELECTED_MODEL] ?: AiModelOption.FAST_CLOUD.name
         val themeName = prefs[Keys.THEME_MODE] ?: AppThemeMode.LIGHT.name
         FridaySettings(
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
@@ -70,10 +74,10 @@ class FridayPreferences(private val context: Context) {
             voiceLanguage = runCatching { VoiceLanguage.valueOf(langName) }.getOrDefault(VoiceLanguage.HINGLISH),
             themeMode = runCatching { AppThemeMode.valueOf(themeName) }.getOrDefault(AppThemeMode.LIGHT),
             autoListenFollowUp = prefs[Keys.AUTO_LISTEN_FOLLOW_UP] ?: true,
-            ttsSpeechRate = prefs[Keys.TTS_SPEECH_RATE] ?: 1.0f,
+            ttsSpeechRate = prefs[Keys.TTS_SPEECH_RATE] ?: 1.15f,
             ttsPitch = prefs[Keys.TTS_PITCH] ?: 1.0f,
             selectedVoiceName = prefs[Keys.SELECTED_VOICE_NAME] ?: "",
-            selectedModel = runCatching { AiModelOption.valueOf(modelName) }.getOrDefault(AiModelOption.HYBRID_AUTO),
+            selectedModel = runCatching { AiModelOption.valueOf(modelName) }.getOrDefault(AiModelOption.FAST_CLOUD),
             preferLocalForSimple = prefs[Keys.PREFER_LOCAL_SIMPLE] ?: true,
             lockedSafeModeEnabled = prefs[Keys.LOCKED_SAFE_MODE] ?: true,
             requireConfirmForMedium = prefs[Keys.CONFIRM_MEDIUM] ?: false,
@@ -81,7 +85,8 @@ class FridayPreferences(private val context: Context) {
             localOnlyPrivacyMode = prefs[Keys.LOCAL_ONLY_PRIVACY] ?: false,
             autoSpeakReplies = prefs[Keys.AUTO_SPEAK] ?: true,
             totalTokensUsed = prefs[Keys.TOTAL_TOKENS] ?: 0L,
-            totalAiRequests = prefs[Keys.TOTAL_REQUESTS] ?: 0
+            totalAiRequests = prefs[Keys.TOTAL_REQUESTS] ?: 0,
+            enabledAutomationRules = prefs[Keys.APP_AUTOMATION_RULES] ?: FridayAutomationCatalog.defaultActiveRuleIds
         )
     }
 
@@ -135,4 +140,18 @@ class FridayPreferences(private val context: Context) {
             it[Keys.TOTAL_TOKENS] = (it[Keys.TOTAL_TOKENS] ?: 0L) + estimatedTokens.coerceAtLeast(0)
             it[Keys.TOTAL_REQUESTS] = (it[Keys.TOTAL_REQUESTS] ?: 0) + 1
         }
+
+    suspend fun toggleAutomationRule(ruleId: String, enable: Boolean) {
+        context.fridayDataStore.edit { prefs ->
+            val current = prefs[Keys.APP_AUTOMATION_RULES] ?: FridayAutomationCatalog.defaultActiveRuleIds
+            val updated = if (enable) current + ruleId else current - ruleId
+            prefs[Keys.APP_AUTOMATION_RULES] = updated
+        }
+    }
+
+    suspend fun setAllAutomationRules(rules: Set<String>) {
+        context.fridayDataStore.edit { prefs ->
+            prefs[Keys.APP_AUTOMATION_RULES] = rules
+        }
+    }
 }

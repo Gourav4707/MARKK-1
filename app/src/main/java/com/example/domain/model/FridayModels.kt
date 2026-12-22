@@ -74,6 +74,8 @@ object FridayActionCatalog {
     const val PKG_MAPS = "com.google.android.apps.maps"
     const val PKG_SYSTEM = "com.android.system.friday"
     const val PKG_GOOGLE_PHOTOS = "com.google.android.apps.photos"
+    const val PKG_CAMERA = "com.google.android.GoogleCamera"
+    const val PKG_MESSAGING = "com.google.android.apps.messaging"
 
     // Action IDs — Media, Navigation & Generic Authorized Apps
     const val ACT_OPEN_APP = "open_app"
@@ -88,6 +90,14 @@ object FridayActionCatalog {
     const val ACT_FIND_PHOTOS = "find_photos"
     const val ACT_NAVIGATE = "start_navigation"
     const val ACT_EXIT_NAV = "exit_navigation"
+
+    // Action IDs — Camera & Optics
+    const val ACT_TAKE_PHOTO = "take_photo"
+    const val ACT_RECORD_VIDEO = "record_video"
+
+    // Action IDs — Messaging & Communications
+    const val ACT_DRAFT_MESSAGE = "draft_message"
+    const val ACT_READ_MESSAGES = "read_messages"
 
     // Action IDs — Clock & Utilities
     const val ACT_SET_TIMER = "set_timer"
@@ -188,7 +198,10 @@ object FridayActionCatalog {
         PKG_SPOTIFY to "Spotify",
         PKG_YOUTUBE to "YouTube",
         PKG_MAPS to "Google Maps",
-        PKG_SYSTEM to "Device Controls"
+        PKG_SYSTEM to "Device Controls",
+        PKG_GOOGLE_PHOTOS to "Google Photos",
+        PKG_CAMERA to "Camera",
+        PKG_MESSAGING to "Messaging"
     )
 
     val corePackageNames: Set<String> = setOf(PKG_SPOTIFY, PKG_YOUTUBE, PKG_MAPS, PKG_SYSTEM)
@@ -219,6 +232,26 @@ object FridayActionCatalog {
             nameLower.contains("photos") ||
             nameLower.contains("गैलरी") ||
             nameLower.contains("फोटो")
+    }
+
+    fun isCameraApp(packageName: String, displayName: String): Boolean {
+        val pkgLower = packageName.lowercase()
+        val nameLower = displayName.lowercase()
+        return pkgLower.contains("camera") ||
+            nameLower.contains("camera") ||
+            nameLower.contains("कैमरा")
+    }
+
+    fun isMessagingApp(packageName: String, displayName: String): Boolean {
+        val pkgLower = packageName.lowercase()
+        val nameLower = displayName.lowercase()
+        return pkgLower.contains("messaging") ||
+            pkgLower.contains("mms") ||
+            pkgLower.contains("sms") ||
+            nameLower.contains("message") ||
+            nameLower.contains("messaging") ||
+            nameLower.contains("sms") ||
+            nameLower.contains("मैसेज")
     }
 
     fun buildDefaultActionsForInstalledApp(packageName: String, displayName: String): List<ActionSpec> {
@@ -255,6 +288,43 @@ object FridayActionCatalog {
                 )
             )
         }
+        if (isCameraApp(packageName, displayName)) {
+            base.add(
+                ActionSpec(
+                    actionId = ACT_TAKE_PHOTO,
+                    displayName = "Take Photo",
+                    description = "Trigger camera capture mode with voice commands",
+                    riskLevel = RiskLevel.MEDIUM,
+                    defaultEnabled = true,
+                    defaultAllowedWhenLocked = false,
+                    defaultRequiresConfirmation = false
+                )
+            )
+            base.add(
+                ActionSpec(
+                    actionId = ACT_RECORD_VIDEO,
+                    displayName = "Record Video",
+                    description = "Launch camera video recording mode with voice commands",
+                    riskLevel = RiskLevel.MEDIUM,
+                    defaultEnabled = true,
+                    defaultAllowedWhenLocked = false,
+                    defaultRequiresConfirmation = false
+                )
+            )
+        }
+        if (isMessagingApp(packageName, displayName)) {
+            base.add(
+                ActionSpec(
+                    actionId = ACT_DRAFT_MESSAGE,
+                    displayName = "Draft Message",
+                    description = "Open message composer with voice-dictated message body",
+                    riskLevel = RiskLevel.HIGH,
+                    defaultEnabled = true,
+                    defaultAllowedWhenLocked = false,
+                    defaultRequiresConfirmation = true
+                )
+            )
+        }
         return base
     }
 }
@@ -262,8 +332,88 @@ object FridayActionCatalog {
 data class InstalledAppInfo(
     val packageName: String,
     val displayName: String,
-    val isGallery: Boolean
+    val isGallery: Boolean,
+    val isCamera: Boolean = false,
+    val isMessaging: Boolean = false
 )
+
+enum class ControlMatrixPreset(val label: String, val subtitle: String) {
+    STRICT("Strict Security", "Keyguard blocked, confirm all actions, no autonomous background access"),
+    BALANCED("Balanced Assistant", "Recommended: Smooth voice controls for Gallery, Camera & Media with safety prompts"),
+    AUTONOMOUS("Max Automation", "Autonomous photo search, voice shutter, and direct app actions enabled")
+}
+
+data class AppAutomationRule(
+    val ruleId: String,
+    val appCategory: String, // "GALLERY", "CAMERA", "MESSAGING", "MEDIA", "SYSTEM"
+    val title: String,
+    val description: String,
+    val safetyBadge: String
+)
+
+object FridayAutomationCatalog {
+    val defaultRules = listOf(
+        AppAutomationRule(
+            ruleId = "gallery_auto_search",
+            appCategory = "GALLERY",
+            title = "Voice Photo Deep Search",
+            description = "Auto-query Gallery & Google Photos when asking 'find photos of...'",
+            safetyBadge = "SAFE"
+        ),
+        AppAutomationRule(
+            ruleId = "gallery_briefing_memories",
+            appCategory = "GALLERY",
+            title = "Proactive Memory Highlights",
+            description = "Allow FRIDAY to surface relevant photo memories in contextual briefings",
+            safetyBadge = "SAFE"
+        ),
+        AppAutomationRule(
+            ruleId = "camera_voice_snap",
+            appCategory = "CAMERA",
+            title = "Voice Shutter Trigger",
+            description = "Instantly open Camera ready to snap photo when saying 'take a photo'",
+            safetyBadge = "SAFE"
+        ),
+        AppAutomationRule(
+            ruleId = "camera_video_record",
+            appCategory = "CAMERA",
+            title = "Hands-Free Video Recording",
+            description = "Dispatch camera in video recording mode on voice command",
+            safetyBadge = "SAFE"
+        ),
+        AppAutomationRule(
+            ruleId = "messaging_draft_confirm",
+            appCategory = "MESSAGING",
+            title = "Voice Message Compose & Confirm",
+            description = "Draft dictated text in Messaging app and prompt for verification",
+            safetyBadge = "CAUTION"
+        ),
+        AppAutomationRule(
+            ruleId = "spotify_instant_resume",
+            appCategory = "MEDIA",
+            title = "Instant Media Key Relay",
+            description = "Directly play/pause active Spotify & YouTube sessions without asking",
+            safetyBadge = "SAFE"
+        ),
+        AppAutomationRule(
+            ruleId = "system_smart_dim",
+            appCategory = "SYSTEM",
+            title = "Autonomous Device Telemetry",
+            description = "Direct control of flashlight, volume, and Do Not Disturb on voice demand",
+            safetyBadge = "SAFE"
+        )
+    )
+
+    val defaultActiveRuleIds: Set<String> = setOf(
+        "gallery_auto_search",
+        "camera_voice_snap",
+        "messaging_draft_confirm",
+        "spotify_instant_resume",
+        "system_smart_dim"
+    )
+
+    val allRuleIds: Set<String> = defaultRules.map { it.ruleId }.toSet()
+}
 
 data class PendingActionRequest(
     val id: String = System.currentTimeMillis().toString(),

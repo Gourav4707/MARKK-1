@@ -92,6 +92,7 @@ fun HomeVoiceScreen(
     recentMessages: List<ChatMessageEntity>,
     recentTasks: List<TaskHistoryEntity>,
     onMicTap: () -> Unit,
+    onSystemMicTap: () -> Unit = {},
     onStopTap: () -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onAudioRouteTap: () -> Unit = {},
@@ -310,65 +311,90 @@ fun HomeVoiceScreen(
             }
 
             // ── PRIMARY VOICE ACTION & TACTICAL CONSOLE STRIP ──
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Primary Voice Engage Button
                 Row(
-                    modifier = Modifier
-                        .weight(1.4f)
-                        .height(52.dp)
-                        .background(
-                            if (orbState == AssistantOrbState.LISTENING || isSpeaking) AmberWarning.copy(alpha = 0.18f)
-                            else ElectricCyan.copy(alpha = 0.14f),
-                            CutCornerShape(topEnd = 10.dp, bottomStart = 10.dp)
-                        )
-                        .border(
-                            1.2.dp,
-                            if (orbState == AssistantOrbState.LISTENING || isSpeaking) AmberWarning else ElectricCyan,
-                            CutCornerShape(topEnd = 10.dp, bottomStart = 10.dp)
-                        )
-                        .clickable { triggerVoice() }
-                        .padding(horizontal = 14.dp)
-                        .testTag("home_mic_button"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = if (orbState == AssistantOrbState.LISTENING || isSpeaking) Icons.Default.Stop else Icons.Default.Mic,
-                        contentDescription = stringResource(if (isSpeaking) R.string.cd_stop_speaking else R.string.cd_mic),
-                        tint = if (orbState == AssistantOrbState.LISTENING || isSpeaking) AmberWarning else ElectricCyan,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = if (orbState == AssistantOrbState.LISTENING) "HALT MIC"
-                        else if (isSpeaking) "STOP AUDIO"
-                        else "TALK TO FRIDAY",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (orbState == AssistantOrbState.LISTENING || isSpeaking) AmberWarning else ElectricCyan
+                    // Primary Voice Engage Button
+                    Row(
+                        modifier = Modifier
+                            .weight(1.55f)
+                            .height(52.dp)
+                            .background(
+                                if (orbState == AssistantOrbState.LISTENING || isSpeaking) AmberWarning.copy(alpha = 0.18f)
+                                else ElectricCyan.copy(alpha = 0.14f),
+                                CutCornerShape(topEnd = 10.dp, bottomStart = 10.dp)
+                            )
+                            .border(
+                                1.2.dp,
+                                if (orbState == AssistantOrbState.LISTENING || isSpeaking) AmberWarning else ElectricCyan,
+                                CutCornerShape(topEnd = 10.dp, bottomStart = 10.dp)
+                            )
+                            .clickable { triggerVoice() }
+                            .padding(horizontal = 14.dp)
+                            .testTag("home_mic_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                    ) {
+                        Icon(
+                            imageVector = if (orbState == AssistantOrbState.LISTENING || isSpeaking) Icons.Default.Stop else Icons.Default.Mic,
+                            contentDescription = stringResource(if (isSpeaking) R.string.cd_stop_speaking else R.string.cd_mic),
+                            tint = if (orbState == AssistantOrbState.LISTENING || isSpeaking) AmberWarning else ElectricCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = if (orbState == AssistantOrbState.LISTENING) "HALT MIC"
+                            else if (isSpeaking) "STOP AUDIO"
+                            else "TALK TO FRIDAY",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (orbState == AssistantOrbState.LISTENING || isSpeaking) AmberWarning else ElectricCyan,
+                            maxLines = 1
+                        )
+                    }
+
+                    TechKey(
+                        label = "HD MIC",
+                        subLabel = "GOOGLE VOICE",
+                        onClick = {
+                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                                PackageManager.PERMISSION_GRANTED
+                            if (granted) onSystemMicTap() else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        accent = VerifiedEmerald,
+                        active = true,
+                        modifier = Modifier.weight(0.95f).height(52.dp).testTag("home_hd_mic_btn")
                     )
                 }
 
-                TechKey(
-                    label = "OPS",
-                    subLabel = "CONSOLE",
-                    onClick = onOpenCommandCenter,
-                    modifier = Modifier.weight(0.75f).height(52.dp).testTag("home_ops_btn")
-                )
-                TechKey(
-                    label = "OPTICS",
-                    subLabel = "VISION",
-                    onClick = onOpenVision,
-                    modifier = Modifier.weight(0.75f).height(52.dp).testTag("home_vision_btn")
-                )
-                TechKey(
-                    label = "MEMORY",
-                    subLabel = "NODES",
-                    onClick = onOpenMemory,
-                    modifier = Modifier.weight(0.75f).height(52.dp).testTag("home_memory_btn")
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TechKey(
+                        label = "OPS",
+                        subLabel = "CONSOLE",
+                        onClick = onOpenCommandCenter,
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("home_ops_btn")
+                    )
+                    TechKey(
+                        label = "OPTICS",
+                        subLabel = "VISION",
+                        onClick = onOpenVision,
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("home_vision_btn")
+                    )
+                    TechKey(
+                        label = "MEMORY",
+                        subLabel = "NODES",
+                        onClick = onOpenMemory,
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("home_memory_btn")
+                    )
+                }
             }
 
             Spacer(Modifier.height(10.dp))

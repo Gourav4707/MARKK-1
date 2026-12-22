@@ -16,6 +16,7 @@ object FridayRoutes {
     const val VISION = "vision"
     const val TASK_HISTORY = "task_history"
     const val PRIVACY_SETTINGS = "privacy_settings"
+    const val APP_CONTROL_MATRIX = "app_control_matrix"
 
     fun actionPermissionsRoute(packageName: String): String =
         "action_permissions/$packageName"

@@ -54,7 +54,12 @@ class MainActivity : ComponentActivity() {
 
     private fun handleWakeIntent(intent: Intent?) {
         if (intent?.action == WakeWordForegroundService.ACTION_WAKE_TRIGGERED) {
-            viewModel.startVoiceCapture()
+            val inlineCmd = intent.getStringExtra(WakeWordForegroundService.EXTRA_INLINE_COMMAND).orEmpty().trim()
+            if (inlineCmd.isNotBlank()) {
+                viewModel.submitCommand(inlineCmd, fromVoice = true)
+            } else {
+                viewModel.startVoiceCapture()
+            }
         }
     }
 }

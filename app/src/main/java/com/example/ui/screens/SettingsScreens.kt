@@ -139,6 +139,7 @@ fun VoiceSettingsScreen(
     wakeWordStatus: WakeWordServiceStatus,
     wakeWordDiagnostic: String,
     audioDiagnostics: AudioDiagnostics = AudioDiagnostics(),
+    micTestResult: String? = null,
     availableVoices: List<String>,
     onBack: () -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
@@ -148,6 +149,7 @@ fun VoiceSettingsScreen(
     onSetAutoSpeak: (Boolean) -> Unit,
     onSetAutoListenFollowUp: (Boolean) -> Unit = {},
     onRefreshAudioRouting: () -> Unit = {},
+    onRunMicTest: () -> Unit = {},
     onSelectVoice: (String) -> Unit,
     onTestSpeak: () -> Unit
 ) {
@@ -255,9 +257,9 @@ fun VoiceSettingsScreen(
                         }
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "STT Engine: ${if (audioDiagnostics.sttAvailable) "Available" else "Unavailable"} · Locale: ${audioDiagnostics.activeLocaleTag} · Offline Voices: ${audioDiagnostics.activeVoiceCount}",
+                            text = "STT: ${if (audioDiagnostics.sttAvailable) "Available" else "Unavailable"} (${audioDiagnostics.recognizerServiceName}) · Locale: ${audioDiagnostics.activeLocaleTag} · Mic: ${if (audioDiagnostics.micMuted) "MUTED" else "LIVE"}",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MutedBlueGrey
+                            color = if (audioDiagnostics.micMuted) CrimsonDenied else MutedBlueGrey
                         )
                         if (!audioDiagnostics.lastError.isNullOrBlank()) {
                             Spacer(Modifier.height(4.dp))
@@ -267,13 +269,34 @@ fun VoiceSettingsScreen(
                                 color = CrimsonDenied
                             )
                         }
+                        if (!micTestResult.isNullOrBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Mic Test: $micTestResult",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (micTestResult.contains("healthy") || micTestResult.contains("great")) VerifiedEmerald else AmberWarning
+                            )
+                        }
                         Spacer(Modifier.height(8.dp))
-                        Button(
-                            onClick = onRefreshAudioRouting,
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = androidx.compose.ui.graphics.Color.White),
-                            modifier = Modifier.fillMaxWidth().testTag("voice_refresh_route_btn")
-                        ) {
-                            Text("Refresh Audio Route")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    val ok = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                                        PackageManager.PERMISSION_GRANTED
+                                    if (ok) onRunMicTest() else permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = VerifiedEmerald, contentColor = androidx.compose.ui.graphics.Color.White),
+                                modifier = Modifier.weight(1f).testTag("voice_mic_test_btn")
+                            ) {
+                                Text("Test Mic Signal")
+                            }
+                            Button(
+                                onClick = onRefreshAudioRouting,
+                                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = androidx.compose.ui.graphics.Color.White),
+                                modifier = Modifier.weight(1f).testTag("voice_refresh_route_btn")
+                            ) {
+                                Text("Refresh Route")
+                            }
                         }
                     }
                 }
